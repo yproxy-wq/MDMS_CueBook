@@ -16,6 +16,7 @@ interface ScriptViewerProps {
   phase: Phase;
   scenario: Scenario;
   scenarioTitle?: string;
+  onEditPhase?: (phaseId: string, section: 'script' | 'settings') => void;
   onToggleChecklist?: (phaseId: string, index: number) => void;
   onShowImage?: (imageId: string | null) => void;
   activeImageId?: string | null;
@@ -267,6 +268,7 @@ const ScriptViewer: React.FC<ScriptViewerProps> = React.memo(({
   phase, 
   scenario, 
   scenarioTitle,
+  onEditPhase,
   onToggleChecklist, 
   onShowImage,
   activeImageId,
@@ -573,6 +575,8 @@ const ScriptViewer: React.FC<ScriptViewerProps> = React.memo(({
   }, [editingChecklists, onUpdateScenario, scenario.phases, phase]);
 
   const scriptFontSize = scenario.scriptFontSize;
+  const phaseIndex = scenario.phases.findIndex(item => item.id === phase.id);
+  const nextPhase = phaseIndex >= 0 ? scenario.phases[phaseIndex + 1] : undefined;
 
   return (
     <div 
@@ -607,7 +611,19 @@ const ScriptViewer: React.FC<ScriptViewerProps> = React.memo(({
         </button>
       </div>
 
-      <div className="flex-1 overflow-hidden relative">
+      {onEditPhase && (
+        <div className="script-edit-actions">
+          <span className="script-edit-actions__phase min-w-0 flex-1 truncate text-sm text-white/75">{phase.name}</span>
+          <button type="button" className="editor-context-action" onClick={() => onEditPhase(phase.id, 'script')}>
+            <Edit3 size={14} /> 本文を編集
+          </button>
+          <button type="button" className="editor-context-action" onClick={() => onEditPhase(phase.id, 'settings')}>演出設定</button>
+          {nextPhase && <button type="button" className="editor-context-action" onClick={() => onEditPhase(nextPhase.id, 'settings')}
+            aria-label={`次のフェーズ「${nextPhase.name}」の演出を編集`}>次の演出を編集</button>}
+        </div>
+      )}
+
+      <div className="flex-1 min-h-0 overflow-hidden relative">
         <div className="flex flex-col h-full overflow-hidden">
             {(checklistPos === 'top' || checklistPos === 'both') && renderChecklist('top')}
             <div ref={scriptContentRef} className="flex-1 overflow-y-auto p-4 md:p-6 md:pt-1 scrollbar-thin relative z-10 transition-all duration-300">

@@ -1,12 +1,7 @@
+import { DeferredContent } from './DeferredContent';
 
 import { Play, Pause, Volume2, RotateCcw, Heart, Info, HelpCircle, Menu, Settings, LogIn, LogOut, History, Maximize, Minimize, ChevronLeft, ChevronRight, Plus, Minus, Share, BookOpen, MessageSquare, Map, Activity, Keyboard } from 'lucide-react';
 import React, { useState, useRef, useEffect } from 'react';
-import HelpModal from './HelpModal';
-import UpdateLogModal from './modals/UpdateLogModal';
-import ScenarioMapModal from './modals/ScenarioMapModal';
-import AboutModal from './modals/AboutModal';
-import ShortcutsGuideModal from './modals/ShortcutsGuideModal';
-import ScenarioManagerModal from './modals/ScenarioManagerModal';
 import { UPDATE_LOGS } from '../data/updateLogs';
 import { User } from 'firebase/auth';
 import { Phase, CustomShortcuts } from '../types';
@@ -16,6 +11,13 @@ import { motion, AnimatePresence } from 'motion/react';
 import { networkMonitor, NetworkState } from '../services/NetworkMonitor';
 import { APP_VERSION } from '../config/version';
 import xtvBrandMark from '../../dot-x.png';
+
+const HelpModal = React.lazy(() => import('./HelpModal'));
+const UpdateLogModal = React.lazy(() => import('./modals/UpdateLogModal'));
+const ScenarioMapModal = React.lazy(() => import('./modals/ScenarioMapModal'));
+const AboutModal = React.lazy(() => import('./modals/AboutModal'));
+const ShortcutsGuideModal = React.lazy(() => import('./modals/ShortcutsGuideModal'));
+const ScenarioManagerModal = React.lazy(() => import('./modals/ScenarioManagerModal'));
 
 interface HeaderProps {
   title: string;
@@ -396,7 +398,7 @@ const Header: React.FC<HeaderProps> = React.memo(({
           </div>
           
           {/* COMPACT TIMER IN HEADER */}
-          {!isEditorMode && (timerDisplayPosition === 'header' || timerDisplayPosition === 'both') && (
+          {(timerDisplayPosition === 'header' || timerDisplayPosition === 'both') && (
             <div className="hidden md:flex items-center h-full">
               <div className="h-6 md:h-8 w-px bg-white/20 shrink-0 mx-1 md:mx-2" />
               <div className="flex items-center gap-1 md:gap-2 px-1 bg-white/10 rounded-xl border border-white/20 h-10 md:h-12 relative group/timer transition-all hover:bg-white/15">
@@ -651,10 +653,11 @@ const Header: React.FC<HeaderProps> = React.memo(({
             <button
               onClick={onToggleEditor}
               className="cuebook-header-action p-2 rounded-lg bg-white/5 hover:bg-white/10 active:scale-95 text-white/60 hover:text-white transition-all flex items-center gap-1.5 border border-white/10 shadow-sm mr-1.5 duration-150"
-              aria-label={isEditorMode ? "GM画面に戻る" : "シナリオを編集"} title={isEditorMode ? "GM画面に戻る" : "シナリオを編集"}
+              aria-label={isEditorMode ? "編集を閉じる" : "シナリオを編集"} title={isEditorMode ? "編集を閉じる" : "シナリオを編集"}
+              aria-expanded={isEditorMode} aria-controls="scenario-editor-panel"
             >
               {isEditorMode ? <ChevronLeft size={16} /> : <Settings size={16} />}
-              <span className="hidden md:inline text-[10px] font-bold font-sans tracking-widest text-white/80 leading-none">{isEditorMode ? "GM画面に戻る" : "編集"}</span>
+              <span className="hidden md:inline text-[10px] font-bold font-sans tracking-widest text-white/80 leading-none">{isEditorMode ? "編集を閉じる" : "編集"}</span>
             </button>
           <div className="relative" ref={menuRef}>
             {/* Scenario Map Button */}
@@ -914,7 +917,7 @@ const Header: React.FC<HeaderProps> = React.memo(({
         </div>
       </header>
 
-      <ScenarioMapModal
+      <DeferredContent active={showScenarioMap}><ScenarioMapModal
         isOpen={showScenarioMap}
         onClose={() => setShowScenarioMap(false)}
         phases={phases}
@@ -922,37 +925,37 @@ const Header: React.FC<HeaderProps> = React.memo(({
         phaseResults={phaseResults}
         scenarioName={scenarioName}
         phaseStartTime={phaseStartTime}
-      />
+      /></DeferredContent>
 
-      <UpdateLogModal 
+      <DeferredContent active={showUpdateLog}><UpdateLogModal
         isOpen={showUpdateLog} 
         onClose={() => setShowUpdateLog(false)} 
         themeColor={themeColor} 
         updateLogs={UPDATE_LOGS} 
-      />
+      /></DeferredContent>
 
-      <HelpModal 
+      <DeferredContent active={showHelp}><HelpModal
         isOpen={showHelp} 
         onClose={() => setShowHelp(false)} 
         themeColor={themeColor} 
-      />
+      /></DeferredContent>
 
-      <AboutModal 
+      <DeferredContent active={showAbout}><AboutModal
         isOpen={showAbout} 
         onClose={() => setShowAbout(false)} 
         themeColor={themeColor} 
         version={currentVersion} 
-      />
+      /></DeferredContent>
 
-      <ShortcutsGuideModal
+      <DeferredContent active={showShortcuts}><ShortcutsGuideModal
         isOpen={showShortcuts}
         onClose={() => setShowShortcuts(false)}
         themeColor={themeColor}
         customShortcuts={customShortcuts}
         isEditorMode={false}
-      />
+      /></DeferredContent>
 
-      <ScenarioManagerModal
+      <DeferredContent active={showScenarioManagerModal}><ScenarioManagerModal
         isOpen={showScenarioManagerModal}
         onClose={() => setShowScenarioManagerModal(false)}
         user={user}
@@ -972,7 +975,7 @@ const Header: React.FC<HeaderProps> = React.memo(({
         onExport={onExport}
         onReset={onReset}
         onResetSession={onResetSession}
-      />
+      /></DeferredContent>
 
       {showExitTimePicker && onExitTimeChange && (
         <TimePickerModal 

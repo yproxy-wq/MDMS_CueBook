@@ -1,13 +1,16 @@
 import React from 'react';
 import { createPortal } from 'react-dom';
 import { LogIn, AlertTriangle, MessageSquare } from 'lucide-react';
-import PreferencesModal from '../PreferencesModal';
-import PerformanceModal from '../PerformanceModal';
-import PerformanceHistoryModal from '../PerformanceHistoryModal';
-import HandoutModal from '../HandoutModal';
-import SyncWindowModal from './SyncWindowModal';
+import { DeferredContent } from '../DeferredContent';
 import { Scenario, Performance, Character, AppState, ImageResource, TimerConfig } from '../../types';
 import { User } from 'firebase/auth';
+
+const PreferencesModal = React.lazy(() => import('../PreferencesModal'));
+const PerformanceModal = React.lazy(() => import('../PerformanceModal'));
+const PerformanceHistoryModal = React.lazy(() => import('../PerformanceHistoryModal'));
+const HandoutModal = React.lazy(() => import('../HandoutModal'));
+const SyncWindowModal = React.lazy(() => import('./SyncWindowModal'));
+
 
 const DUMMY_PERFORMANCES: Performance[] = [
   {
@@ -130,15 +133,18 @@ export const AppModals: React.FC<AppModalsProps> = React.memo(({
   return (
     <>
       {showPreferences && (
+        <DeferredContent active>
         <PreferencesModal 
           isOpen={showPreferences}
           onClose={() => setShowPreferences(false)}
           scenario={currentScenario}
           onUpdateScenario={onUpdateScenario}
         />
+        </DeferredContent>
       )}
 
       {performanceModalOpen && (
+        <DeferredContent active>
         <PerformanceModal 
           scenario={currentScenario}
           phaseResults={phaseResults}
@@ -146,6 +152,7 @@ export const AppModals: React.FC<AppModalsProps> = React.memo(({
           onClose={() => setPerformanceModalOpen(false)}
           themeColor={themeColor}
         />
+        </DeferredContent>
       )}
 
       {lastError && createPortal(
@@ -187,12 +194,14 @@ export const AppModals: React.FC<AppModalsProps> = React.memo(({
       )}
 
       {historyModalOpen && (
+        <DeferredContent active>
         <PerformanceHistoryModal 
           history={performanceHistory.length > 0 ? performanceHistory : DUMMY_PERFORMANCES}
           onRemove={onRemovePerformance}
           onClose={() => setHistoryModalOpen(false)}
           themeColor={themeColor}
         />
+        </DeferredContent>
       )}
 
       {showLoginConfirmation && createPortal(
@@ -230,6 +239,7 @@ export const AppModals: React.FC<AppModalsProps> = React.memo(({
       )}
 
       {handoutCharacterId && (
+        <DeferredContent active>
         <HandoutModal 
           key={handoutCharacterId}
           character={currentScenario.characters.find(c => c.id === handoutCharacterId)!}
@@ -239,9 +249,11 @@ export const AppModals: React.FC<AppModalsProps> = React.memo(({
           scenarioTitle={currentScenario.title}
           sessionId={user?.uid}
         />
+        </DeferredContent>
       )}
 
       {showSyncModal && (
+        <DeferredContent active>
         <SyncWindowModal 
           isOpen={showSyncModal}
           onClose={() => setShowSyncModal(false)}
@@ -264,6 +276,7 @@ export const AppModals: React.FC<AppModalsProps> = React.memo(({
           isLoggedIn={!!user}
           onLogin={() => setShowLoginConfirmation(true)}
         />
+        </DeferredContent>
       )}
     </>
   );

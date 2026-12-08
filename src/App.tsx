@@ -56,6 +56,8 @@ import { useFloatingTimer } from './hooks/useFloatingTimer';
 import { useLocalVideos } from './hooks/useLocalVideos';
 import { useGlobalShortcuts } from './hooks/useGlobalShortcuts';
 import { FloatingTimerOverlay } from './components/FloatingTimerOverlay';
+import { EditorPanel } from './components/EditorPanel';
+import type { EditorTarget } from './components/EditorView';
 import {
   ScenarioRegistryEntry,
   applyScenarioSettings,
@@ -178,10 +180,33 @@ function App() {
 
   const [activeTimerIndex, setActiveTimerIndex] = useState(0);
   const { requestedScenarioId, setEditorMode } = useAppWindowRouting(setState);
+  const [editorTarget, setEditorTarget] = useState<EditorTarget>();
+  const [editorExpanded, setEditorExpanded] = useState(false);
+  const editorPreviewStopRef = useRef<(() => void) | null>(null);
+  const [pendingStagePlays, setPendingStagePlays] = useState(0);
+  const registerEditorPreviewStop = useCallback((stop: (() => void) | null) => {
+    editorPreviewStopRef.current = stop;
+  }, []);
+
+  const closeEditor = useCallback(() => {
+    if (document.activeElement instanceof HTMLElement
+      && document.activeElement.closest('#scenario-editor-panel')) document.activeElement.blur();
+    setEditorMode(false);
+    setEditorExpanded(false);
+  }, [setEditorMode]);
+
+  const openPhaseEditor = useCallback((phaseId: string, section: EditorTarget['section'] = 'script') => {
+    setEditorTarget(previous => ({
+      scenarioId: currentScenarioRef.current.id, phaseId, section,
+      requestId: (previous?.requestId || 0) + 1,
+    }));
+    setEditorMode(true);
+  }, [setEditorMode]);
 
   const toggleEditorMode = useCallback(() => {
-    setEditorMode(!state.isEditorMode);
-  }, [setEditorMode, state.isEditorMode]);
+    if (state.isEditorMode) closeEditor();
+    else setEditorMode(true);
+  }, [closeEditor, setEditorMode, state.isEditorMode]);
 
   const timerTargetPhase = useMemo(() =>
     selectTimerTargetPhase(state.currentScenario, state.currentPhaseId),
@@ -207,6 +232,7 @@ function App() {
     recoveryError, busy: recoveryBusy, complete: completeRecovery, dismiss: dismissRecovery } =
     useSessionRecovery(isReady, state, authReady ? user?.uid || 'anonymous' : null);
   const recoveryPanelRef = useModalFocus(showRecoveryModal, () => { if (!recoveryBusy) dismissRecovery(); });
+  const soundPopupRef = useModalFocus(isSoundPopupOpen, () => setIsSoundPopupOpen(false));
 
   const onToggleTimer = useCallback((phaseOrTimerId?: string) => {
     const phases = state.currentScenario.phases || [];
@@ -343,8 +369,7 @@ function App() {
   }, [layoutMode, state.currentScenario.progressNavPosition]);
 
   const isTabletVertical = false;
-  const isTabletVerticalCompact = !state.isEditorMode
-    && layoutMode === '2-column'
+  const isTabletVerticalCompact = layoutMode === '2-column'
     && windowSize.height > windowSize.width;
   // Native scrolling avoids double movement from touch and scripted scrolling.
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -481,9 +506,24 @@ function App() {
     }
   }, [state.currentScenario.title, state.currentScenario.audioPreferences]);
 
-  const { handleStopSound, handleStopAllSounds, handlePlaySound, handleToggleSound } = useAudioController(state, setState, activateAudioWithPrefs, message => {
+  const { handleStopSound, handleStopAllSounds: stopAllStageSounds, handlePlaySound: playStageSound } = useAudioController(state, setState, activateAudioWithPrefs, message => {
     setMigrationToast({ show: true, title: '音声を再生できませんでした', description: message, type: 'warning' });
   });
+  const handlePlaySound = useCallback(async (sound: SoundConfig) => {
+    // Auditions share the audio engine's sources. End them before a stage cue starts.
+    editorPreviewStopRef.current?.();
+    setPendingStagePlays(count => count + 1);
+    try { await playStageSound(sound); }
+    finally { setPendingStagePlays(count => count - 1); }
+  }, [playStageSound]);
+  const handleToggleSound = useCallback((sound: SoundConfig) => {
+    if (state.isPlaying[sound.id]) handleStopSound(sound.id);
+    else void handlePlaySound(sound);
+  }, [state.isPlaying, handleStopSound, handlePlaySound]);
+  const handleStopAllSounds = useCallback(() => {
+    editorPreviewStopRef.current?.();
+    stopAllStageSounds();
+  }, [stopAllStageSounds]);
 
   const viewedPhase = useMemo(() =>
     selectViewedPhase(state.currentScenario, state.previewPhaseId),
@@ -802,6 +842,7 @@ function App() {
   const currentPhaseIndex = useMemo(() => {
     return (state.currentScenario.phases || []).findIndex(p => p.id === state.previewPhaseId);
   }, [state.currentScenario.phases, state.previewPhaseId]);
+  const [showTabletPhaseList, setShowTabletPhaseList] = useState(false);
 
   const handleNextPhase = useCallback(() => {
     const phases = state.currentScenario.phases || [];
@@ -865,7 +906,7 @@ function App() {
    * インポート時は完全置換、設定変更時はマージを行う。
    */
   const handleUpdateScenario = useCallback((update: Partial<Scenario> | Scenario) => {
-    const isFullReplacement = !!(update.phases && update.sounds && update.title && (update as Scenario).id);
+    const isFullReplacement = !!(update.phases && update.sounds && update.title && update.id && update.id !== state.currentScenario.id);
     
     if (isFullReplacement) {
       setUndoStack([]);
@@ -1779,27 +1820,27 @@ function App() {
   const COLLAPSED_WIDTH = 60;
 
   const hasSidebar = progressNavPosition === 'sidebar';
-  const sidebarWidthVal = !hasSidebar ? 0 : (isSidebarCollapsed ? COLLAPSED_WIDTH : SIDEBAR_EXPANDED);
-  const soundboardWidthVal = isSoundboardCollapsed 
+  const sidebarWidthVal = !hasSidebar ? 0 : (isSidebarCollapsed || state.isEditorMode ? COLLAPSED_WIDTH : SIDEBAR_EXPANDED);
+  const soundboardWidthVal = state.isEditorMode ? 0 : isSoundboardCollapsed
     ? COLLAPSED_WIDTH 
     : (state.currentScenario.narrowAudioPanel ? Math.floor(AUDIO_EXPANDED * 0.8) : AUDIO_EXPANDED);
 
   const getMiddlePanelWidth = () => {
     if (layoutMode === '3-column') {
-      return `calc(100vw - ${sidebarWidthVal + soundboardWidthVal}px)`;
+      return `calc(100% - ${sidebarWidthVal + soundboardWidthVal}px)`;
     }
     if (layoutMode === '2-column') {
       const activeSideWidth = columnFocus === 'left' ? sidebarWidthVal : soundboardWidthVal;
-      return `calc(100vw - ${activeSideWidth}px)`;
+      return `calc(100% - ${activeSideWidth}px)`;
     }
-    return '100vw';
+    return '100%';
   };
 
   const middlePanelWidth = getMiddlePanelWidth();
 
   // Unused popup timer legacy logic cleaned for integrated docking.
 
-  const liveControlBar = !state.isEditorMode ? (
+  const liveControlBar = (
     <RecommendedBgmDock
       phase={viewedPhase}
       sounds={state.currentScenario.sounds || []}
@@ -1815,9 +1856,9 @@ function App() {
         onOpenSyncStudio={() => setShowSyncModal(true)}
       />
     </RecommendedBgmDock>
-  ) : null;
+  );
 
-  const topbarBgmControl = !state.isEditorMode ? (
+  const topbarBgmControl = (
     <RecommendedBgmDock
       placement="topbar"
       phase={viewedPhase}
@@ -1827,10 +1868,14 @@ function App() {
       onToggleSound={handleToggleSound}
       onUpdateRecommendedSounds={handleUpdateRecommendedSounds}
     />
-  ) : null;
+  );
 
-  const performanceControlBar = !state.isEditorMode ? (
+  const performanceControlBar = (
     <section aria-label="進行操作" className="performance-control-bar shrink-0 border-b border-white/10 bg-[#0a0a0b] px-3 py-1.5 text-white">
+      {state.isEditorMode && <div className="mb-1 flex flex-wrap gap-x-5 gap-y-1 text-xs text-white/65" aria-label="公演中の状態">
+        <span>進行中 {timerTargetPhase?.name || '未選択'}</span>
+        <span>音響 {state.currentScenario.sounds.filter(sound => state.isPlaying[sound.id]).map(sound => sound.name).join(' / ') || '停止中'}</span>
+      </div>}
       <div className="performance-control-bar__content flex min-h-11 items-center justify-between gap-3">
         <div className="performance-control-bar__primary flex min-w-0 items-center gap-3">
           <div
@@ -1839,7 +1884,12 @@ function App() {
             style={{ borderWidth: '0px' }}
           >
             <TimerTapControl key={state.currentScenario.id + ':' + activeTimer?.id} isRunning={Boolean(activeTimerState?.isRunning)} disabled={!activeTimer} onToggle={() => onToggleTimer()}>
+              <span className="flex flex-col items-start gap-1">
+                <span className={`text-xs font-sans font-medium ${activeTimerState?.isRunning ? 'text-emerald-200' : 'text-white/60'}`}>
+                  {activeTimer?.label || 'タイマー'} · {activeTimerState?.isRunning ? '稼働中' : '停止中'}
+                </span>
               <CompactTimerReadout timerState={activeTimerState} className="font-mono leading-none font-black tabular-nums tracking-wide transition-all duration-300" fontSize="clamp(30px, 4.8vw, 38px)" />
+              </span>
             </TimerTapControl>
             <button type="button" aria-label="タイマー・子画面設定を開く" aria-haspopup="dialog"
               onClick={() => setShowSyncModal(true)}
@@ -1878,7 +1928,7 @@ function App() {
         />
       </div>
     </section>
-  ) : null;
+  );
 
   return (
     <div 
@@ -1986,7 +2036,8 @@ function App() {
         scenarioSwitching={scenarioSwitching}
       />
 
-      {layoutMode !== '2-column' && liveControlBar}
+      {layoutMode !== '2-column' && !state.isEditorMode && liveControlBar}
+      {(layoutMode === '2-column' || state.isEditorMode) && performanceControlBar}
 
       {!state.isEditorMode && activeTimer && activeTimerState && layoutMode === '1-column' && (state.currentScenario.timerDisplayPosition === 'header' || state.currentScenario.timerDisplayPosition === 'both') && (
         <div className="flex items-center justify-between px-4 py-2 bg-[#0a0a0b] border-b border-white/10 z-30 shrink-0">
@@ -2014,35 +2065,11 @@ function App() {
       </div>
 
       <main 
-        className="flex-1 overflow-hidden z-10 relative h-full bg-black/20"
-        onTouchStart={!state.isEditorMode ? handleTouchStart : undefined}
-        onTouchEnd={!state.isEditorMode ? handleTouchEnd : undefined}
+        className={`performance-workspace flex-1 min-h-0 overflow-hidden z-10 relative bg-black/20 ${state.isEditorMode ? 'performance-workspace--editing' : ''} ${state.isEditorMode && editorExpanded ? 'performance-workspace--expanded' : ''}`}
       >
-        {state.isEditorMode ? (
-          <div className="h-full w-full overflow-hidden">
-            <React.Suspense fallback={
-              <div className="h-full w-full flex flex-col items-center justify-center bg-[#050505] gap-4">
-                <Loader2 className="animate-spin text-white/20" size={48} />
-                <p className="text-[10px] font-cinzel text-white/20 uppercase tracking-[0.4em]">Loading Editor...</p>
-              </div>
-            }>
-              <EditorView 
-                scenario={state.currentScenario}
-                audioLibraryStatus={audioLibraryStatus}
-                user={user}
-                onUpdate={handleUpdateScenario} 
-                currentPhaseId={state.currentPhaseId}
-                onExport={handleExportZip}
-                onImport={handleImportFile}
-                canUndo={historyStatus.canUndo}
-                canRedo={historyStatus.canRedo}
-                onUndo={handleUndo}
-                onRedo={handleRedo}
-              />
-            </React.Suspense>
-          </div>
-        ) : (
-          <div className="h-full w-full flex flex-col relative overflow-hidden">
+          <div className="live-workspace h-full min-w-0 min-h-0 w-full flex flex-col relative overflow-hidden"
+            inert={state.isEditorMode && editorExpanded}
+            onTouchStart={handleTouchStart} onTouchEnd={handleTouchEnd}>
             {progressNavPosition === 'top' && (
               <PhaseProgressNav
                 scenario={state.currentScenario}
@@ -2127,6 +2154,7 @@ function App() {
                 {viewedPhase && (
                   <ScriptViewer 
                     phase={viewedPhase}
+                    onEditPhase={openPhaseEditor}
                     scenario={state.currentScenario}
                     scenarioTitle={state.currentScenario.title}
                     isPreviewing={false}
@@ -2149,7 +2177,19 @@ function App() {
             >
               {/* Top Navigation: Render progress management bar at top ONLY inside tablet portrait mode */}
               {layoutMode === '2-column' && (
-                <div className="tablet-reading-phase-nav w-full h-16 bg-[#0a0a0b] border-b border-white/20 flex items-center justify-between px-3 md:px-5 shrink-0 z-50 select-none">
+                <>
+                <section aria-label="フェーズの進行状態" className="flex flex-wrap items-center gap-2 shrink-0 border-b border-white/10 bg-zinc-950 px-3 py-1.5">
+                  <div className="min-w-0 flex-1 text-sm">
+                    <span className="text-white/55">進行中 </span>
+                    <span className="font-medium text-white">{state.currentScenario.phases.find(phase => phase.id === state.currentPhaseId)?.name || '未開始'}</span>
+                    {viewedPhase && viewedPhase.id !== state.currentPhaseId && <span className="ml-3 text-amber-200">閲覧中：{viewedPhase.name}</span>}
+                  </div>
+                  {viewedPhase && viewedPhase.id !== state.currentPhaseId && <button type="button" onClick={() => handlePhasePreview(state.currentPhaseId)} className="phase-context-action">進行中の台本へ</button>}
+                  <button type="button" aria-expanded={showTabletPhaseList} aria-controls="tablet-phase-list" onClick={() => setShowTabletPhaseList(value => !value)} className="phase-context-action">全フェーズ</button>
+                  <button type="button" disabled={currentPhaseIndex < 0 || currentPhaseIndex >= state.currentScenario.phases.length - 1}
+                    onClick={handleNextPhase} className="phase-context-action" aria-label="閲覧中の次のフェーズへ進行する">次へ進行 <ChevronRight size={16} /></button>
+                </section>
+                <div id="tablet-phase-list" hidden={!showTabletPhaseList} className="tablet-reading-phase-nav w-full h-16 bg-[#0a0a0b] border-b border-white/20 flex items-center justify-between px-3 md:px-5 shrink-0 z-50 select-none">
                   {/* Left Area: Horizontal scrollable Phase Card Track */}
                   <div 
                     ref={scrollRef}
@@ -2192,15 +2232,15 @@ function App() {
                   </div>
 
                 </div>
+                </>
               )}
-
-              {layoutMode === '2-column' && performanceControlBar}
 
               {/* 2. GRAND GM STUDY & SCRIPT VIEW (Fills the entire remaining screen) */}
               <div className="flex-1 w-full bg-black/30 backdrop-blur-md relative overflow-hidden">
                 {viewedPhase && (
                   <ScriptViewer 
                     phase={viewedPhase}
+                    onEditPhase={openPhaseEditor}
                     scenario={state.currentScenario}
                     scenarioTitle={state.currentScenario.title}
                     onToggleChecklist={handleToggleChecklist}
@@ -2300,7 +2340,7 @@ function App() {
               )}
 
               {/* AUTO-DISMISS CLICK COVER (Dismisses popups when screen script area is touched) */}
-              {(isPhasePopupOpen || isSoundPopupOpen) && (
+              {isPhasePopupOpen && (
                 <div 
                   className="absolute inset-0 z-[440] bg-black/50 cursor-pointer backdrop-blur-[2px]"
                   onClick={() => {
@@ -2354,128 +2394,6 @@ function App() {
                 </div>
               )}
 
-              {/* 4. DUAL-STYLE SOUND BOARD & SAMPLER MODAL DIALOG (Right hanging grand gold popup) */}
-              {isSoundPopupOpen && (
-                <div className={`absolute right-4 z-[450] w-[380px] max-w-[calc(100%-2rem)] max-h-[82vh] bg-[#0c0c0e]/98 backdrop-blur-3xl border-2 rounded-2xl p-4 shadow-3xl flex flex-col overflow-hidden animate-in fade-in duration-200 ${
-                  layoutMode === '1-column' 
-                    ? 'bottom-[76px] slide-in-from-bottom-3' 
-                    : 'top-[76px] slide-in-from-top-3'
-                }`} style={{ borderColor: `${themeColor}44` }}>
-                  <div className="flex items-center justify-between border-b border-white/5 pb-2.5 mb-3">
-                    <span className="text-[10px] font-black font-cinzel text-amber-400 uppercase tracking-widest flex items-center gap-2">
-                      <div className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />
-                      SOUND SAMPLER MIXER
-                    </span>
-                    <button 
-                      onClick={() => setIsSoundPopupOpen(false)} 
-                      className="text-white/40 hover:text-white text-[10px] font-mono hover:bg-white/5 p-1 px-2.5 rounded-lg border border-white/10 transition-all cursor-pointer animate-pulse"
-                    >
-                      CLOSE
-                    </button>
-                  </div>
-                  
-                  <div className="flex-1 overflow-y-auto pr-1 space-y-2.5">
-                    {/* Compact Volume Control inside Popup */}
-                    <div className="p-3 bg-[#111113]/80 border border-white/5 rounded-xl flex items-center justify-between gap-4 mb-2">
-                      <div className="flex items-center gap-2">
-                        <span className="text-[10px] font-bold font-cinzel text-white/55 uppercase tracking-wider">Master Vol:</span>
-                        <span className="text-[10px] font-mono font-black text-cyan-400">{Math.round(state.volume * 100)}%</span>
-                      </div>
-                      <input 
-                        type="range" min="0" max="1" step="0.01" value={state.volume || 0}
-                        onChange={(e) => setState(s => ({ ...s, volume: parseFloat(e.target.value) }))}
-                        className="flex-1 h-11 bg-white/10 rounded-full appearance-none cursor-pointer accent-cyan-400 hover:accent-cyan-300 transition-all"
-                      />
-                    </div>
-
-                    {/* Integrated custom tracks with perfect circles for BGM / SFX control */}
-                    {(state.currentScenario.sounds || []).map((sound) => {
-                      const active = !!state.isPlaying[sound.id];
-                      const isLinked = viewedPhaseRecommendedSoundIds.includes(sound.id);
-                      
-                      return (
-                        <div 
-                          key={sound.id}
-                          className={`p-3 rounded-xl border flex flex-col gap-2 relative transition-all duration-200 group/item active:scale-[0.99]
-                            ${active 
-                              ? 'bg-black/95 border-cyan-500/35 ring-1 ring-cyan-500/10' 
-                              : isLinked
-                                ? 'bg-[#fffdf0]/5 border-amber-500/15 hover:bg-[#fffdf0]/10' 
-                                : 'bg-white/[0.02] border-white/5 hover:bg-white/[0.04]'
-                            }`}
-                        >
-                          <div className="flex items-center justify-between w-full gap-2">
-                            <div className="flex items-center gap-1.5 min-w-0 flex-1">
-                              {isLinked && (
-                                <div className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse shadow-[0_0_6px_#f59e0b] shrink-0" title="Phase BGM Recommendation" />
-                              )}
-                              <span className="text-[11.5px] font-bold text-white/95 truncate font-sans group-hover/item:text-white transition-colors">
-                                {sound.name}
-                              </span>
-                            </div>
-                            
-                            {/* DEMO REQUIRED IMMUTABLE DESIGN: PERFECT CIRCLE VOLUME CONTROLLER BUTTON */}
-                            <button
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleToggleSound(sound);
-                              }}
-                              className={`w-11 h-11 rounded-full shrink-0 flex items-center justify-center transition-all cursor-pointer active:scale-90 shadow-lg border-2
-                                ${active 
-                                  ? 'bg-gradient-to-br from-cyan-500 to-blue-600 border-cyan-400 text-white shadow-[0_0_12px_rgba(6,182,212,0.65)]' 
-                                  : 'bg-zinc-900 hover:bg-zinc-800 border-white/15 text-white/80 hover:text-white'
-                                }`}
-                              title={active ? '一時停止' : '再生'}
-                            >
-                              {active ? (
-                                <Pause size={16} fill="currentColor" className="text-white" />
-                              ) : (
-                                <Play size={16} fill="currentColor" className="text-white ml-0.5" />
-                              )}
-                            </button>
-                          </div>
-
-                          <div className="flex items-center justify-between gap-3 text-[10px] w-full mt-1 border-t border-white/5 pt-2">
-                            {/* IN, OUT, LOOP indicators */}
-                            <div className="flex gap-1 shrink-0 z-10">
-                              {[
-                                { label: 'フェードイン', field: 'fadeInEnabled' as const, color: 'text-sky-400' },
-                                { label: 'フェードアウト', field: 'fadeOutEnabled' as const, color: 'text-amber-400' },
-                                { label: 'ループ', field: 'loopEnabled' as const, color: 'text-emerald-400' }
-                              ].map(indicator => {
-                                const isEnabled = !!sound[indicator.field];
-                                return (
-                                  <span 
-                                    key={indicator.label}
-                                    title={`${indicator.label}: ${isEnabled ? '有効' : '無効'}（変更は音源編集から）`}
-                                    className={`text-[8px] font-black px-1.5 py-0.5 rounded border transition-all select-none
-                                      ${isEnabled 
-                                        ? `border-white/20 ${indicator.color} bg-white/10 shadow-[0_0_6px_rgba(255,255,255,0.05)]` 
-                                        : 'border-white/[0.05] text-white/20 bg-transparent opacity-40 hover:opacity-100 hover:text-white'
-                                      }`}
-                                  >
-                                    {indicator.label}
-                                  </span>
-                                );
-                              })}
-                            </div>
-
-                            {/* Vol Sliders per channel */}
-                            <div className="flex-1 flex items-center gap-1.5 min-w-0">
-                              <Volume2 size={11} className="text-white/40 shrink-0" />
-                              <input 
-                                type="range" min="0" max="1" step="0.01" value={sound.volume ?? 0.8} aria-label={`${sound.name}の音量`}
-                                onChange={(e) => handleUpdateSoundConfig(sound.id, { volume: parseFloat(e.target.value) })}
-                                className="flex-1 h-11 bg-white/10 rounded-full appearance-none cursor-pointer accent-cyan-400 hover:accent-cyan-300 transition-all min-w-0"
-                              />
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
             </div>
           ) : (
             /* --- ORIGINAL STANDARD CODE --- */
@@ -2506,7 +2424,7 @@ function App() {
                   activePhaseStartTime={state.phaseStartTime}
                   onStartSession={handleStartSession}
                   onTogglePause={handleTogglePause}
-                  isCollapsed={isSidebarCollapsed}
+                  isCollapsed={isSidebarCollapsed || state.isEditorMode}
                 />
                 <motion.button 
                   whileHover={{ scale: 1.1 }}
@@ -2528,6 +2446,7 @@ function App() {
               {viewedPhase && (
                 <ScriptViewer 
                   phase={viewedPhase}
+                  onEditPhase={openPhaseEditor}
                   scenario={state.currentScenario}
                   scenarioTitle={state.currentScenario.title}
                   onToggleChecklist={handleToggleChecklist}
@@ -2545,6 +2464,7 @@ function App() {
             {/* RIGHT PANEL */}
             <motion.section 
               className="h-full shrink-0 flex flex-col gap-0 relative overflow-hidden"
+              inert={state.isEditorMode}
               animate={{ width: soundboardWidthVal }}
               transition={{ duration: 0.3, ease: [0.22, 1, 0.36, 1] }}
             >
@@ -2809,8 +2729,146 @@ function App() {
               />
             )}
           </div>
-        )}
+          <EditorPanel key={state.currentScenario.id} isOpen={state.isEditorMode} expanded={editorExpanded}
+            focusRequest={editorTarget?.requestId} onClose={closeEditor}
+            onToggleExpanded={() => setEditorExpanded(previous => !previous)}>
+            <React.Suspense fallback={<div role="status" className="flex h-full items-center justify-center gap-3 text-sm text-white/70"><Loader2 className="animate-spin" size={24} />編集を読み込み中</div>}>
+              <EditorView scenario={state.currentScenario} audioLibraryStatus={audioLibraryStatus} user={user}
+                onUpdate={handleUpdateScenario} currentPhaseId={state.previewPhaseId || state.currentPhaseId}
+                target={editorTarget?.scenarioId === state.currentScenario.id ? editorTarget : undefined}
+                compact={!editorExpanded} isOpen={state.isEditorMode}
+                liveAudioActive={pendingStagePlays > 0 || Object.values(state.isPlaying).some(Boolean)}
+                onPreviewStopChange={registerEditorPreviewStop}
+                onExport={handleExportZip} onImport={handleImportFile}
+                canUndo={historyStatus.canUndo} canRedo={historyStatus.canRedo} onUndo={handleUndo} onRedo={handleRedo} />
+            </React.Suspense>
+          </EditorPanel>
       </main>
+
+      {isSoundPopupOpen && createPortal(
+        <div className="fixed inset-0 z-[700] flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm"
+          onClick={() => setIsSoundPopupOpen(false)}>
+          <div ref={soundPopupRef} role="dialog" aria-modal="true" aria-label="音響パネル" tabIndex={-1}
+            className="flex max-h-[85dvh] w-[420px] max-w-full flex-col overflow-hidden rounded-xl border border-white/20 bg-[#0c0c0e] p-4"
+            onClick={event => event.stopPropagation()}>
+                  <div className="flex items-center justify-between border-b border-white/5 pb-2.5 mb-3">
+                    <span className="text-[10px] font-black font-cinzel text-amber-400 uppercase tracking-widest flex items-center gap-2">
+                      <div className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />
+                      音響パネル
+                    </span>
+                    <button
+                      onClick={() => setIsSoundPopupOpen(false)}
+                      className="text-white/40 hover:text-white text-[10px] font-mono hover:bg-white/5 p-1 px-2.5 rounded-lg border border-white/10 transition-all cursor-pointer animate-pulse"
+                    >
+                      閉じる
+                    </button>
+                  </div>
+
+                  <div className="flex-1 overflow-y-auto pr-1 space-y-2.5">
+                    {/* Compact Volume Control inside Popup */}
+                    <div className="p-3 bg-[#111113]/80 border border-white/5 rounded-xl flex items-center justify-between gap-4 mb-2">
+                      <div className="flex items-center gap-2">
+                        <span className="text-[10px] font-bold font-cinzel text-white/55 uppercase tracking-wider">Master Vol:</span>
+                        <span className="text-[10px] font-mono font-black text-cyan-400">{Math.round(state.volume * 100)}%</span>
+                      </div>
+                      <input
+                        type="range" min="0" max="1" step="0.01" value={state.volume || 0} aria-label="音響パネルのマスター音量"
+                        onChange={(e) => setState(s => ({ ...s, volume: parseFloat(e.target.value) }))}
+                        className="flex-1 h-11 bg-white/10 rounded-full appearance-none cursor-pointer accent-cyan-400 hover:accent-cyan-300 transition-all"
+                      />
+                    </div>
+
+                    {/* Integrated custom tracks with perfect circles for BGM / SFX control */}
+                    {(state.currentScenario.sounds || []).map((sound) => {
+                      const active = !!state.isPlaying[sound.id];
+                      const isLinked = viewedPhaseRecommendedSoundIds.includes(sound.id);
+
+                      return (
+                        <div
+                          key={sound.id}
+                          className={`p-3 rounded-xl border flex flex-col gap-2 relative transition-all duration-200 group/item active:scale-[0.99]
+                            ${active
+                              ? 'bg-black/95 border-cyan-500/35 ring-1 ring-cyan-500/10'
+                              : isLinked
+                                ? 'bg-[#fffdf0]/5 border-amber-500/15 hover:bg-[#fffdf0]/10'
+                                : 'bg-white/[0.02] border-white/5 hover:bg-white/[0.04]'
+                            }`}
+                        >
+                          <div className="flex items-center justify-between w-full gap-2">
+                            <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                              {isLinked && (
+                                <div className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse shadow-[0_0_6px_#f59e0b] shrink-0" title="Phase BGM Recommendation" />
+                              )}
+                              <span className="text-[11.5px] font-bold text-white/95 truncate font-sans group-hover/item:text-white transition-colors">
+                                {sound.name}
+                              </span>
+                            </div>
+
+                            {/* DEMO REQUIRED IMMUTABLE DESIGN: PERFECT CIRCLE VOLUME CONTROLLER BUTTON */}
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleToggleSound(sound);
+                              }}
+                              className={`w-11 h-11 rounded-full shrink-0 flex items-center justify-center transition-all cursor-pointer active:scale-90 shadow-lg border-2
+                                ${active
+                                  ? 'bg-gradient-to-br from-cyan-500 to-blue-600 border-cyan-400 text-white shadow-[0_0_12px_rgba(6,182,212,0.65)]'
+                                  : 'bg-zinc-900 hover:bg-zinc-800 border-white/15 text-white/80 hover:text-white'
+                                }`}
+                              title={active ? '一時停止' : '再生'}
+                              aria-label={sound.name + (active ? 'を停止' : 'を再生')}
+                            >
+                              {active ? (
+                                <Pause size={16} fill="currentColor" className="text-white" />
+                              ) : (
+                                <Play size={16} fill="currentColor" className="text-white ml-0.5" />
+                              )}
+                            </button>
+                          </div>
+
+                          <div className="flex items-center justify-between gap-3 text-[10px] w-full mt-1 border-t border-white/5 pt-2">
+                            {/* IN, OUT, LOOP indicators */}
+                            <div className="flex gap-1 shrink-0 z-10">
+                              {[
+                                { label: 'フェードイン', field: 'fadeInEnabled' as const, color: 'text-sky-400' },
+                                { label: 'フェードアウト', field: 'fadeOutEnabled' as const, color: 'text-amber-400' },
+                                { label: 'ループ', field: 'loopEnabled' as const, color: 'text-emerald-400' }
+                              ].map(indicator => {
+                                const isEnabled = !!sound[indicator.field];
+                                return (
+                                  <span
+                                    key={indicator.label}
+                                    title={`${indicator.label}: ${isEnabled ? '有効' : '無効'}（変更は音源編集から）`}
+                                    className={`text-[8px] font-black px-1.5 py-0.5 rounded border transition-all select-none
+                                      ${isEnabled
+                                        ? `border-white/20 ${indicator.color} bg-white/10 shadow-[0_0_6px_rgba(255,255,255,0.05)]`
+                                        : 'border-white/[0.05] text-white/20 bg-transparent opacity-40 hover:opacity-100 hover:text-white'
+                                      }`}
+                                  >
+                                    {indicator.label}
+                                  </span>
+                                );
+                              })}
+                            </div>
+
+                            {/* Vol Sliders per channel */}
+                            <div className="flex-1 flex items-center gap-1.5 min-w-0">
+                              <Volume2 size={11} className="text-white/40 shrink-0" />
+                              <input
+                                type="range" min="0" max="1" step="0.01" value={sound.volume ?? 0.8} aria-label={`${sound.name}の音量`}
+                                onChange={(e) => handleUpdateSoundConfig(sound.id, { volume: parseFloat(e.target.value) })}
+                                className="flex-1 h-11 bg-white/10 rounded-full appearance-none cursor-pointer accent-cyan-400 hover:accent-cyan-300 transition-all min-w-0"
+                              />
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+          </div>
+        </div>, document.body
+      )}
 
       {showEndConfirmation && createPortal(
         <div className="fixed inset-0 z-[1000] flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 animate-in fade-in duration-300">

@@ -11,6 +11,7 @@ import { htmlToMarkdown, renderMarkdown } from '../../utils/markdown';
 import { ImageResource } from '../../types';
 import { motion, AnimatePresence } from 'motion/react';
 import { OwnerMediaImage } from '../OwnerMediaImage';
+import { useDebouncedTextChange } from '../../hooks/useDebouncedTextChange';
 
 interface EasyEditorBlockProps {
   initialContent: string;
@@ -27,7 +28,7 @@ export const EasyEditorBlock: React.FC<EasyEditorBlockProps> = ({
 }) => {
   const editorRef = useRef<HTMLDivElement>(null);
   const isEditing = useRef(false);
-  const debounceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const { schedule: handleInput, flush } = useDebouncedTextChange(html => onChange(htmlToMarkdown(html)));
 
   // ドロップダウンメニュー外タップ検知用のRef
   const textTypeRef = useRef<HTMLDivElement>(null);
@@ -81,6 +82,8 @@ export const EasyEditorBlock: React.FC<EasyEditorBlockProps> = ({
 
   const updateActiveStates = useCallback(() => {
     if (typeof document === 'undefined') return;
+    const selection = document.getSelection();
+    if (!selection?.anchorNode || !editorRef.current?.contains(selection.anchorNode)) return;
     
     setActiveStates({
       bold: document.queryCommandState('bold'),
@@ -114,6 +117,7 @@ export const EasyEditorBlock: React.FC<EasyEditorBlockProps> = ({
 
   useEffect(() => {
     if (typeof document === 'undefined') return;
+    if (!textTypeMenuOpen && !alignMenuOpen && !colorMenuOpen && !detailsMenuOpen) return;
     const handleClickOutside = (event: MouseEvent | TouchEvent) => {
       const target = event.target as Node;
       if (textTypeRef.current && !textTypeRef.current.contains(target)) {
@@ -136,14 +140,7 @@ export const EasyEditorBlock: React.FC<EasyEditorBlockProps> = ({
       document.removeEventListener('mousedown', handleClickOutside);
       document.removeEventListener('touchstart', handleClickOutside);
     };
-  }, []);
-
-  const handleInput = useCallback((html: string) => {
-    if (debounceTimer.current) clearTimeout(debounceTimer.current);
-    debounceTimer.current = setTimeout(() => {
-      onChange(htmlToMarkdown(html));
-    }, 500);
-  }, [onChange]);
+  }, [textTypeMenuOpen, alignMenuOpen, colorMenuOpen, detailsMenuOpen]);
 
   const execCommand = (cmd: string, value: string = '') => {
     document.execCommand(cmd, false, value);
@@ -1100,7 +1097,10 @@ export const EasyEditorBlock: React.FC<EasyEditorBlockProps> = ({
         ref={editorRef} 
         contentEditable 
         onFocus={() => { isEditing.current = true; }} 
-        onBlur={() => { isEditing.current = false; }}
+        onBlur={() => { isEditing.current = false; flush(); }}
+        role="textbox"
+        aria-label="台本本文"
+        aria-multiline="true"
         onInput={(e) => handleInput(e.currentTarget.innerHTML)}
         onPaste={handlePaste}
         onKeyDown={handleKeyDown}

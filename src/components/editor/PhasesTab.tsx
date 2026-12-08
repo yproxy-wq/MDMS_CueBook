@@ -1,6 +1,6 @@
 
 import React from 'react';
-import { Scenario, Phase, ScriptBlock } from '../../types';
+import { Scenario, Phase, ScriptBlock, ImageResource } from '../../types';
 import { 
   ArrowUp, ArrowDown, Trash2, 
   ChevronUp, ChevronDown, Clock3, X, 
@@ -11,6 +11,23 @@ import { EasyEditorBlock } from './EasyEditorBlock';
 import { OutlineEditor } from './OutlineEditor';
 import { HelpTooltip } from './HelpTooltip';
 import { ColorPicker } from './ColorPicker';
+import type { EditorTarget } from '../EditorView';
+
+const EMPTY_IMAGES: ImageResource[] = [];
+const ScriptTextEditor = React.memo(function ScriptTextEditor({ block, phaseId, images, themeColor, onUpdate }: {
+  block: ScriptBlock;
+  phaseId: string;
+  images: ImageResource[];
+  themeColor: string;
+  onUpdate: (phaseId: string, blockId: string, updates: Partial<ScriptBlock>) => void;
+}) {
+  const onChange = React.useCallback((content: string) => {
+    onUpdate(phaseId, block.id, { content });
+  }, [onUpdate, phaseId, block.id]);
+  return block.type === 'outline'
+    ? <OutlineEditor initialContent={block.content} onChange={onChange} />
+    : <EasyEditorBlock initialContent={block.content} images={images} themeColor={themeColor} onChange={onChange} />;
+});
 
 const formatToMMSS = (minutes: number): string => {
   const totalSeconds = Math.round(minutes * 60);
@@ -143,17 +160,35 @@ interface PhasesTabProps {
   collapsedPhases: Set<string>;
   onToggleCollapse: (id: string) => void;
   onSetAllCollapsed: (collapsed: boolean) => void;
+  settingsPhaseId?: string;
+  settingsRequest?: number;
+  focusedPhaseId?: string;
+  navigationPhaseId?: string;
+  target?: EditorTarget;
+  isVisible?: boolean;
   onTabChange?: (tab: 'phases' | 'sounds' | 'characters' | 'scenario' | 'identity' | 'media' | 'snapshots') => void;
 }
 
 export const PhasesTab: React.FC<PhasesTabProps> = React.memo(({ 
-  scenario, onUpdate, collapsedPhases, onToggleCollapse, onSetAllCollapsed, onTabChange
+  scenario, onUpdate, collapsedPhases, onToggleCollapse, onSetAllCollapsed, onTabChange, settingsPhaseId, settingsRequest,
+  focusedPhaseId, navigationPhaseId, target, isVisible = true,
 }) => {
   const [localPhaseNames, setLocalPhaseNames] = React.useState<Record<string, string>>({});
   const [deletingPhaseId, setDeletingPhaseId] = React.useState<string | null>(null);
   const [deletingBlockId, setDeletingBlockId] = React.useState<string | null>(null);
   const [lapErrors, setLapErrors] = React.useState<Record<string, string>>({});
   const [settingsCollapsed, setSettingsCollapsed] = React.useState<Record<string, boolean>>({});
+  React.useEffect(() => {
+    if (!isVisible) return;
+    const phaseId = navigationPhaseId || focusedPhaseId || settingsPhaseId || target?.phaseId;
+    if (!phaseId) return;
+    if (settingsPhaseId) setSettingsCollapsed(prev => ({ ...prev, [settingsPhaseId]: false }));
+    const frame = requestAnimationFrame(() => {
+      const section = !settingsPhaseId && target?.section === 'script' ? 'editor-script' : 'editor-phase';
+      document.getElementById(`${section}-${phaseId}`)?.scrollIntoView({ block: 'start', inline: 'nearest' });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [settingsPhaseId, settingsRequest, target, focusedPhaseId, navigationPhaseId, isVisible]);
   
   const showLapError = (phaseId: string, message: string) => {
     setLapErrors(prev => ({ ...prev, [phaseId]: message }));
@@ -169,6 +204,10 @@ export const PhasesTab: React.FC<PhasesTabProps> = React.memo(({
   };
   const debounceTimers = React.useRef<Record<string, ReturnType<typeof setTimeout> | null>>({});
   const fileInputRefs = React.useRef<Record<string, HTMLInputElement | null>>({});
+  React.useEffect(() => {
+    const timers = debounceTimers.current;
+    return () => Object.values(timers).forEach(timer => { if (timer) clearTimeout(timer); });
+  }, []);
 
   const handleBlockFileUpload = async (
     e: React.ChangeEvent<HTMLInputElement>,
@@ -231,27 +270,46 @@ export const PhasesTab: React.FC<PhasesTabProps> = React.memo(({
     e.target.value = '';
   };
 
-  const handlePhaseNameChange = (phaseId: string, name: string) => {
-    setLocalPhaseNames(prev => ({ ...prev, [phaseId]: name }));
-    
-    if (debounceTimers.current[phaseId]) clearTimeout(debounceTimers.current[phaseId]);
-    debounceTimers.current[phaseId] = setTimeout(() => {
-      updatePhase(phaseId, { name });
-    }, 500);
-  };
-  const phases = React.useMemo(() => scenario.phases || [], [scenario.phases]);
+  const phases = React.useMemo(() => (scenario.phases || []).map(phase =>
+    !phase.scriptBlocks?.length && phase.script
+      ? { ...phase, scriptBlocks: [{ id: `legacy-script-${phase.id}`, type: 'markdown' as const, content: phase.script }] }
+      : phase
+  ), [scenario.phases]);
   const sounds = React.useMemo(() => scenario.sounds || [], [scenario.sounds]);
+  const latest = React.useRef({ phases, onUpdate });
+  React.useLayoutEffect(() => { latest.current = { phases, onUpdate }; }, [phases, onUpdate]);
 
-  const updatePhase = (phaseId: string, updates: Partial<Phase>) => {
-    onUpdate({
-      phases: phases.map(p => p.id === phaseId ? { ...p, ...updates } : p)
+  const updatePhase = React.useCallback((phaseId: string, updates: Partial<Phase>) => {
+    if (!latest.current.phases.some(phase => phase.id === phaseId)) return;
+    latest.current.onUpdate({
+      phases: latest.current.phases.map(p => p.id === phaseId
+        ? { ...p, ...updates, ...(updates.scriptBlocks ? { script: '' } : {}) } : p)
+    });
+  }, []);
+
+  const updateBlock = React.useCallback((phaseId: string, blockId: string, updates: Partial<ScriptBlock>) => {
+    const currentBlocks = latest.current.phases.find(phase => phase.id === phaseId)?.scriptBlocks || [];
+    if (!currentBlocks.some(block => block.id === blockId)) return;
+    const next = currentBlocks.map(block => block.id === blockId ? { ...block, ...updates } : block);
+    updatePhase(phaseId, { scriptBlocks: next });
+  }, [updatePhase]);
+
+  const savePhaseName = (phaseId: string, name: string) => {
+    if (debounceTimers.current[phaseId]) clearTimeout(debounceTimers.current[phaseId]);
+    delete debounceTimers.current[phaseId];
+    updatePhase(phaseId, { name });
+    setLocalPhaseNames(previous => {
+      const next = { ...previous };
+      delete next[phaseId];
+      return next;
     });
   };
-
-  const updateBlock = (phaseId: string, bi: number, blocks: ScriptBlock[], updates: Partial<ScriptBlock>) => {
-    const next = [...blocks];
-    next[bi] = { ...next[bi], ...updates };
-    updatePhase(phaseId, { scriptBlocks: next });
+  const handlePhaseNameChange = (phaseId: string, name: string) => {
+    setLocalPhaseNames(prev => ({ ...prev, [phaseId]: name }));
+    if (debounceTimers.current[phaseId]) clearTimeout(debounceTimers.current[phaseId]);
+    debounceTimers.current[phaseId] = setTimeout(() => {
+      savePhaseName(phaseId, name);
+    }, 500);
   };
 
   const addPhase = () => {
@@ -314,7 +372,7 @@ export const PhasesTab: React.FC<PhasesTabProps> = React.memo(({
 
   return (
     <div className="space-y-3 md:space-y-4 animate-in fade-in duration-300">
-      <div className="flex justify-between items-center mb-1">
+      <div className="phase-editor-overview flex flex-wrap gap-2 justify-between items-center mb-1" hidden={Boolean(focusedPhaseId)}>
         <div className="flex items-center gap-3">
           <h2 className="hidden md:block text-base font-bold text-white/70 font-cinzel uppercase tracking-[0.2em]">進行タイムライン</h2>
           <div className="flex items-center bg-white/5 p-0.5 rounded-lg border border-white/5">
@@ -338,11 +396,13 @@ export const PhasesTab: React.FC<PhasesTabProps> = React.memo(({
 
       <div className="space-y-2">
         {phases.map((phase, idx) => {
-          const isCollapsed = collapsedPhases.has(phase.id);
+          if (focusedPhaseId && phase.id !== focusedPhaseId) return null;
+          const isCollapsed = !focusedPhaseId && collapsedPhases.has(phase.id);
           const pColor = phase.themeColor || scenario.themeColor || '#1e50a2';
           return (
             <div 
               key={phase.id} 
+              id={`editor-phase-${phase.id}`}
               className="bg-[#111]/50 border rounded-xl overflow-hidden flex flex-col transition-all shadow-xl"
               style={{
                 borderColor: `${pColor}2b`,
@@ -356,18 +416,18 @@ export const PhasesTab: React.FC<PhasesTabProps> = React.memo(({
               }}
             >
               <div 
-                className="p-2 px-4 flex items-center justify-between border-b bg-[#151515]/80 relative cursor-pointer select-none hover:bg-[#1c1c1c]/90 transition-colors"
+                className="phase-editor-header p-2 px-4 flex items-center justify-between border-b bg-[#151515]/80 relative cursor-pointer select-none hover:bg-[#1c1c1c]/90 transition-colors"
                 style={{
                   borderBottomColor: `${pColor}15`
                 }}
-                onClick={() => onToggleCollapse(phase.id)}
+                onClick={() => { if (!focusedPhaseId) onToggleCollapse(phase.id); }}
               >
                 <div 
                   className="absolute left-0 top-0 bottom-0 w-[4px]" 
                   style={{ backgroundColor: pColor }}
                 />
-                <div className="flex items-center gap-3 pl-2" onClick={(e) => e.stopPropagation()}>
-                  <div className="flex items-center">
+                <div className="phase-editor-name flex min-w-0 flex-1 items-center gap-3 pl-2" onClick={(e) => e.stopPropagation()}>
+                  <div className="flex items-center" hidden={Boolean(focusedPhaseId)}>
                     <button 
                       onClick={(e) => { e.stopPropagation(); movePhase(idx, 'up'); }} 
                       disabled={idx === 0} 
@@ -383,7 +443,7 @@ export const PhasesTab: React.FC<PhasesTabProps> = React.memo(({
                       <ArrowDown size={14} />
                     </button>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex min-w-0 flex-1 items-center gap-2">
                     <span 
                       className="font-mono font-black text-sm"
                       style={{ color: pColor }}
@@ -393,13 +453,15 @@ export const PhasesTab: React.FC<PhasesTabProps> = React.memo(({
                     <input 
                       value={(localPhaseNames[phase.id] !== undefined ? localPhaseNames[phase.id] : phase.name) || ''} 
                       onChange={e => handlePhaseNameChange(phase.id, e.target.value)} 
+                      onBlur={e => { if (localPhaseNames[phase.id] !== undefined) savePhaseName(phase.id, e.target.value); }}
+                      aria-label="フェーズ名"
                       onClick={(e) => e.stopPropagation()}
                       className="bg-white/5 border border-white/10 hover:border-white/20 focus:border-white/30 focus:bg-white/10 text-[13px] font-extrabold text-zinc-100 rounded px-2.5 py-1 outline-none w-full md:w-[350px] placeholder-white/20 transition-all" 
                       placeholder="フェーズ名..." 
                     />
                   </div>
                 </div>
-                <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
+                <div className="flex items-center gap-2" hidden={Boolean(focusedPhaseId)} onClick={(e) => e.stopPropagation()}>
                   <span className="hidden lg:inline text-[9px] font-mono font-black text-white/20 tracking-widest mr-3">
                     {phase.targetDurationMinutes || 0}M / {(phase.timers || []).length}T / {(phase.scriptBlocks || []).length}B
                   </span>
@@ -511,7 +573,9 @@ export const PhasesTab: React.FC<PhasesTabProps> = React.memo(({
 
                             <button
                               onClick={() => setSettingsCollapsed(prev => ({ ...prev, [phase.id]: !isSettingsCollapsed }))}
-                              className="p-1 px-2.5 rounded bg-white/5 hover:bg-white/10 text-[9.5px] font-black tracking-wider uppercase transition-colors flex items-center gap-1 border border-white/5 text-white/70 hover:text-white"
+                              aria-expanded={!isSettingsCollapsed}
+                              aria-controls={`phase-settings-grid-${phase.id}`}
+                              className="min-h-[44px] px-3 rounded bg-white/5 hover:bg-white/10 text-sm font-medium transition-colors flex items-center gap-1 border border-white/5 text-white/80 hover:text-white"
                             >
                               <span>タイマー・音源設定</span>
                               {isSettingsCollapsed ? <ChevronDown size={12} /> : <ChevronUp size={12} />}
@@ -833,7 +897,7 @@ export const PhasesTab: React.FC<PhasesTabProps> = React.memo(({
                     );
                   })()}
 
-                  <div className="space-y-3 pt-3 border-t border-white/5">
+                  <div id={`editor-script-${phase.id}`} className="space-y-3 pt-3 border-t border-white/5">
                      <label className="text-[9px] uppercase font-black text-white/10 tracking-[0.2em] flex items-center gap-2">
                         <FileText size={12} /> 台本・内容ブロック
                      </label>
@@ -841,19 +905,19 @@ export const PhasesTab: React.FC<PhasesTabProps> = React.memo(({
                        {(phase.scriptBlocks || []).map((block, bi) => (
                          <div key={block.id} className="relative bg-white/[0.01] border border-white/10 rounded-xl p-3 md:p-4 group/block shadow-inner">
                             <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 mb-4">
-                               <div className="flex items-center gap-3">
+                               <div className="flex min-w-0 flex-wrap items-center gap-3">
                                   <div className="flex bg-black/60 rounded-lg p-0.5 border border-white/5 shadow-lg">
                                      {['markdown', 'outline', 'pdf', 'image'].map(type => (
                                        <button 
                                          key={type}
-                                         onClick={() => updateBlock(phase.id, bi, phase.scriptBlocks || [], { type: type as ScriptBlock['type'] })} 
+                                         onClick={() => updateBlock(phase.id, block.id, { type: type as ScriptBlock['type'] })}
                                          className={`px-3 py-1 text-[8px] font-black font-cinzel rounded transition-all ${block.type === type ? 'bg-white/10 text-white' : 'text-white/10 hover:text-white/30 uppercase'}`}
                                        >{type.toUpperCase()}</button>
                                      ))}
                                   </div>
                                   <input 
                                     value={block.label || ''} 
-                                    onChange={e => updateBlock(phase.id, bi, phase.scriptBlocks || [], { label: e.target.value })}
+                                    onChange={e => updateBlock(phase.id, block.id, { label: e.target.value })}
                                     className="bg-zinc-900/50 border border-white/5 rounded-lg px-3 py-1 text-[11px] font-bold text-white/40 focus:text-white focus:border-white/20 outline-none w-32 md:w-48 placeholder-white/5"
                                     placeholder="BLOCK LABEL..."
                                   />
@@ -908,7 +972,7 @@ export const PhasesTab: React.FC<PhasesTabProps> = React.memo(({
                                             value={(scenario.images || []).some(r => r.id === block.content) ? block.content : ''}
                                             onChange={e => {
                                               if (e.target.value) {
-                                                updateBlock(phase.id, bi, phase.scriptBlocks || [], { content: e.target.value });
+                                                updateBlock(phase.id, block.id, { content: e.target.value });
                                               }
                                             }}
                                           >
@@ -943,7 +1007,7 @@ export const PhasesTab: React.FC<PhasesTabProps> = React.memo(({
                                         </div>
                                         <input 
                                           value={block.content.startsWith('data:') ? 'Local Resource (Uploaded)' : block.content} 
-                                          onChange={e => updateBlock(phase.id, bi, phase.scriptBlocks || [], { content: e.target.value })} 
+                                          onChange={e => updateBlock(phase.id, block.id, { content: e.target.value })}
                                           className="w-full bg-zinc-900 border border-white/10 rounded-lg px-3 py-2 text-[11px] font-mono text-white/40 focus:text-white outline-none transition-all" 
                                           placeholder="https://..." 
                                         />
@@ -959,22 +1023,13 @@ export const PhasesTab: React.FC<PhasesTabProps> = React.memo(({
                                     </div>
                                   )}
                                 </div>
-                              ) : block.type === 'outline' ? (
-                                <OutlineEditor initialContent={block.content} onChange={c => {
-                                  const next = [...(phase.scriptBlocks || [])];
-                                  next[bi] = { ...next[bi], content: c };
-                                  updatePhase(phase.id, { scriptBlocks: next });
-                                }} />
                               ) : (
-                                <EasyEditorBlock 
-                                  initialContent={block.content} 
-                                  images={scenario.images || []}
+                                <ScriptTextEditor
+                                  block={block}
+                                  phaseId={phase.id}
+                                  images={scenario.images || EMPTY_IMAGES}
                                   themeColor={pColor}
-                                  onChange={c => {
-                                  const next = [...(phase.scriptBlocks || [])];
-                                  next[bi] = { ...next[bi], content: c };
-                                  updatePhase(phase.id, { scriptBlocks: next });
-                                }} />
+                                  onUpdate={updateBlock} />
                               )}
                             </div>
                          </div>

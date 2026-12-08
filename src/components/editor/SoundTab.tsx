@@ -13,17 +13,25 @@ import type { AudioLibrarySyncStatus } from '../../services/AudioLibrarySession'
 interface SoundTabProps {
   scenario: Scenario;
   syncStatus?: AudioLibrarySyncStatus;
+  selectionId?: string | null;
+  onSelectionChange?: (id: string | null) => void;
   user?: User | null;
   onUpdate: (updated: Scenario) => void;
   previewingSoundId: string | null;
+  previewDisabled?: boolean;
   onTogglePreview: (sound: SoundConfig) => void;
   onStopPreview?: (soundId: string) => void;
 }
 
 export const SoundTab: React.FC<SoundTabProps> = React.memo(({
-  scenario, user = null, onUpdate, previewingSoundId, onTogglePreview, onStopPreview, syncStatus
+  scenario, user = null, onUpdate, previewingSoundId, previewDisabled, onTogglePreview, onStopPreview, syncStatus, selectionId, onSelectionChange
 }) => {
-  const [selectedSoundId, setSelectedSoundId] = useState<string | null>(null);
+  const [localSelectionId, setLocalSelectionId] = useState<string | null>(null);
+  const selectedSoundId = selectionId === undefined ? localSelectionId : selectionId;
+  const setSelectedSoundId = useCallback((id: string | null) => {
+    if (onSelectionChange) onSelectionChange(id);
+    else setLocalSelectionId(id);
+  }, [onSelectionChange]);
   const [isChangingSound, setIsChangingSound] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [deletedSound, setDeletedSound] = useState<{scenarioId:string; sound:SoundConfig; index:number} | null>(null);
@@ -39,7 +47,7 @@ export const SoundTab: React.FC<SoundTabProps> = React.memo(({
     setSelectedSoundId(id);
     // Use a small timeout to allow UI to breathe
     setTimeout(() => setIsChangingSound(false), 50);
-  }, [selectedSoundId]);
+  }, [selectedSoundId, setSelectedSoundId]);
 
   const sounds = useMemo(() => scenario.sounds || [], [scenario.sounds]);
 
@@ -107,7 +115,7 @@ export const SoundTab: React.FC<SoundTabProps> = React.memo(({
   };
 
   return (
-    <div className="sound-library grid min-h-full grid-cols-1 items-start gap-5 lg:grid-cols-[260px_minmax(0,1fr)]">
+    <div className="sound-library grid grid-cols-1 content-start items-start gap-5 lg:grid-cols-[260px_minmax(0,1fr)]">
       {deletedSound?.scenarioId === scenario.id && <div role="status" className="col-span-full flex min-h-[44px] items-center justify-between gap-3 rounded-lg border border-amber-400/30 bg-amber-400/5 px-3 text-sm text-white/80">
         <span>「{deletedSound.sound.name}」を削除しました</span>
         <button type="button" className="min-h-[44px] shrink-0 px-3 text-amber-300" onClick={() => {
@@ -185,6 +193,7 @@ export const SoundTab: React.FC<SoundTabProps> = React.memo(({
             onUpdate={(updates) => updateSound(selectedSound.id, updates)}
             onRemove={() => removeSound(selectedSound.id)}
             previewingSoundId={previewingSoundId}
+            previewDisabled={previewDisabled}
             onTogglePreview={onTogglePreview}
           />
         ) : (

@@ -1,6 +1,7 @@
 
 import React, { useState, useCallback } from 'react';
 import { Plus } from 'lucide-react';
+import { useDebouncedTextChange } from '../../hooks/useDebouncedTextChange';
 
 interface OutlineEditorProps {
   initialContent: string;
@@ -40,18 +41,15 @@ export const OutlineEditor: React.FC<OutlineEditorProps> = ({ initialContent, on
   const [items, setItems] = useState(() => parseMarkdownToOutline(initialContent));
   const [prevInitialContent, setPrevInitialContent] = useState(initialContent);
   const [lastEmittedMd, setLastEmittedMd] = useState(initialContent);
-  const debounceTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const { schedule, flush } = useDebouncedTextChange(onChange);
   
   const syncToParent = useCallback((currentItems: typeof items) => {
     const md = currentItems.map((it) => `${'  '.repeat(it.depth)}- ${it.text}`).join('\n');
     if (md !== lastEmittedMd) {
       setLastEmittedMd(md);
-      if (debounceTimer.current) clearTimeout(debounceTimer.current);
-      debounceTimer.current = setTimeout(() => {
-        onChange(md);
-      }, 500);
+      schedule(md);
     }
-  }, [onChange, lastEmittedMd]);
+  }, [schedule, lastEmittedMd]);
 
   if (initialContent !== prevInitialContent) {
     setPrevInitialContent(initialContent);
@@ -80,6 +78,7 @@ export const OutlineEditor: React.FC<OutlineEditorProps> = ({ initialContent, on
           <div className="w-1.5 h-1.5 rounded-full bg-zinc-700 group-hover/line:bg-white/40 transition-colors" />
           <input 
             value={item.text || ''}
+            onBlur={flush}
             onChange={(e) => {
               const next = [...items];
               next[idx] = { ...next[idx], text: e.target.value };

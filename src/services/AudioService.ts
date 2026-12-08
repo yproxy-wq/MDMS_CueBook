@@ -3,6 +3,10 @@ import { FadeCurve, SoundConfig, SoundType } from '../types';
 import { networkMonitor } from './NetworkMonitor';
 import { createFadeCurve, normalizeFadeCurve } from '../utils/fadeCurve';
 
+const MAX_DECODED_CACHE_BYTES = 64 * 1024 * 1024;
+const MAX_DECODED_CACHE_ENTRIES = 100;
+const MAX_STREAM_CACHE_ENTRIES = 20;
+
 export class AudioService {
   private playbackGeneration = 0;
   private soundGenerations = new Map<string, number>();
@@ -17,6 +21,7 @@ export class AudioService {
   
   // Cache for decoded AudioBuffers (for low-latency effects)
   private bufferPool: Map<string, AudioBuffer> = new Map();
+  private bufferPoolBytes = 0;
   private loadingBuffers: Map<string, Promise<AudioBuffer | null>> = new Map();
   
   // Cache for preloaded/reusable audio elements and their Web Audio nodes
@@ -32,6 +37,7 @@ export class AudioService {
     gain: GainNode; 
     chokeGroup?: string;
     isLoop: boolean;
+    stopping?: boolean;
     fadeOutDuration?: number;
     config: SoundConfig;
   }> = new Map();
@@ -101,8 +107,49 @@ export class AudioService {
     param.setValueCurveAtTime(createFadeCurve(curve, currentVolume, 0), now, duration);
   }
 
+  private cacheDecodedBuffer(url: string, buffer: AudioBuffer) {
+    // AudioBuffer stores float32 PCM; compressed download size is not a memory estimate.
+    const bytes = buffer.length * buffer.numberOfChannels * Float32Array.BYTES_PER_ELEMENT;
+    if (!Number.isFinite(bytes) || bytes <= 0 || bytes > MAX_DECODED_CACHE_BYTES) return;
+    while (this.bufferPool.size >= MAX_DECODED_CACHE_ENTRIES || this.bufferPoolBytes + bytes > MAX_DECODED_CACHE_BYTES) {
+      const oldest = this.bufferPool.entries().next().value;
+      if (!oldest) break;
+      this.bufferPool.delete(oldest[0]);
+      this.bufferPoolBytes -= oldest[1].length * oldest[1].numberOfChannels * Float32Array.BYTES_PER_ELEMENT;
+    }
+    this.bufferPool.set(url, buffer);
+    this.bufferPoolBytes += bytes;
+    // Removing a cache reference never stops a source: playing sources retain their buffer.
+  }
+
+  private trimAudioPool(targetSize = MAX_STREAM_CACHE_ENTRIES) {
+    if (this.audioPool.size <= targetSize) return;
+    const retained = new Set(Array.from(this.activeNodes.values(), node => node.element));
+    for (const [url, cached] of this.audioPool) {
+      if (this.audioPool.size <= targetSize) break;
+      // Includes paused, fading and play()-pending sounds so they can resume intact.
+      if (retained.has(cached.element) || !cached.element.paused) continue;
+      try {
+        cached.element.onended = null;
+        cached.element.ontimeupdate = null;
+        cached.element.removeAttribute('src');
+        cached.element.load();
+        cached.source.disconnect();
+        cached.gain.disconnect();
+        this.audioPool.delete(url);
+      } catch (err) {
+        console.warn('[AudioService] Failed cleaning unused audio node:', err);
+      }
+    }
+  }
+
   private async fetchAndDecode(url: string): Promise<AudioBuffer | null> {
-    if (this.bufferPool.has(url)) return this.bufferPool.get(url)!;
+    const cached = this.bufferPool.get(url);
+    if (cached) {
+      this.bufferPool.delete(url);
+      this.bufferPool.set(url, cached);
+      return cached;
+    }
     if (this.loadingBuffers.has(url)) return this.loadingBuffers.get(url)!;
 
     const promise = (async () => {
@@ -124,21 +171,13 @@ export class AudioService {
           throw new Error("FERR_EMPTY");
         }
 
-        // Memory safety: Clear entries if pool is getting large
-        if (this.bufferPool.size > 100) {
-          const keys = Array.from(this.bufferPool.keys());
-          for (let i = 0; i < 20; i++) {
-            this.bufferPool.delete(keys[i]);
-          }
-        }
-
         if (arrayBuffer.byteLength > 40 * 1024 * 1024) {
           console.warn(`[AudioService] Large file (${Math.round(arrayBuffer.byteLength / 1024 / 1024)}MB). Decoding may lag.`);
         }
 
         try {
           const audioBuffer = await this.ctx!.decodeAudioData(arrayBuffer);
-          this.bufferPool.set(url, audioBuffer);
+          this.cacheDecodedBuffer(url, audioBuffer);
           return audioBuffer;
         } catch {
           throw new Error(`DERR_01`);
@@ -300,6 +339,7 @@ export class AudioService {
       }
     });
     this.activeNodes.clear();
+    this.trimAudioPool();
   }
 
   getPlaybackStats(id: string) {
@@ -358,7 +398,7 @@ export class AudioService {
       const url = typeof item === 'string' ? item : item.url;
       const type = typeof item === 'string' ? null : item.type;
       
-      this.getOrBufferSource(url);
+      this.getOrBufferSource(url, false);
       
       // SEの場合はメモリにデコード（低レイテンシ用）
       // 型情報がない場合(紐付けのみ)は一律デコードを試みるが、巨大なBGMを避けるため型判別を優先
@@ -370,33 +410,16 @@ export class AudioService {
     });
   }
 
-  private getOrBufferSource(url: string): { element: HTMLAudioElement, source: MediaElementAudioSourceNode, gain: GainNode } | null {
+  private getOrBufferSource(url: string, forPlayback = true): { element: HTMLAudioElement, source: MediaElementAudioSourceNode, gain: GainNode } | null {
     this.init();
     const streamUrl = this.transformUrl(url);
     if (!streamUrl) return null;
 
     let cached = this.audioPool.get(streamUrl);
     if (!cached) {
-      // iOS / Chrome limit total connected MediaElementAudioSourceNodes (~20-25 nodes).
-      // If we are reaching the threshold of 20 elements, release oldest unused safely.
-      if (this.audioPool.size >= 20) {
-        const firstKey = this.audioPool.keys().next().value;
-        if (firstKey) {
-          const first = this.audioPool.get(firstKey);
-          if (first) {
-            try {
-              first.element.pause();
-              first.element.removeAttribute('src');
-              first.element.load();
-              first.source.disconnect();
-              first.gain.disconnect();
-            } catch (err) {
-              console.warn("[AudioService] Failed cleaning old raw element node:", err);
-            }
-            this.audioPool.delete(firstKey);
-          }
-        }
-      }
+      this.trimAudioPool(MAX_STREAM_CACHE_ENTRIES - 1);
+      // Keep active sounds even above the soft limit. Speculative preloads must wait.
+      if (!forPlayback && this.audioPool.size >= MAX_STREAM_CACHE_ENTRIES) return null;
 
       const element = new Audio();
       element.src = streamUrl;
@@ -429,6 +452,9 @@ export class AudioService {
       source.connect(gain);
       
       cached = { element, source, gain };
+      this.audioPool.set(streamUrl, cached);
+    } else {
+      this.audioPool.delete(streamUrl);
       this.audioPool.set(streamUrl, cached);
     }
     return cached;
@@ -466,13 +492,20 @@ export class AudioService {
     // Toggle logic for BGM / looping sounds
     if (!isSE) {
       const existing = this.activeNodes.get(sound.id);
-      if (existing && existing.element) {
+      if (existing?.element && existing.stopping) {
+        // A new cue during fade-out starts a new instance; it is not a pause toggle.
+        existing.element.pause();
+        this.activeNodes.delete(sound.id);
+      } else if (existing && existing.element) {
         if (existing.element.paused) {
           await existing.element.play();
         } else {
           existing.element.pause();
         }
-        if (cancelled()) { existing.element.pause(); return false; }
+        if (cancelled()) {
+          if (![...this.activeNodes.values()].some(node => node !== existing && node.element === existing.element)) existing.element.pause();
+          return false;
+        }
         return true;
       }
     }
@@ -552,18 +585,20 @@ export class AudioService {
 
     this.scheduleFadeIn(gain, targetVolume, fadeIn, sound.fadeInCurve);
 
-    this.activeNodes.set(instanceKey, { 
+    const playbackNode = {
       element,
       gain, 
       chokeGroup: sound.chokeGroup,
       isLoop: !!sound.loopEnabled,
       fadeOutDuration: sound.fadeOutDuration,
       config: sound
-    });
+    };
+    this.activeNodes.set(instanceKey, playbackNode);
 
     element.onended = () => {
-      if (!sound.loopEnabled) {
+      if (!sound.loopEnabled && this.activeNodes.get(instanceKey) === playbackNode) {
         this.activeNodes.delete(instanceKey);
+        this.trimAudioPool();
         if (onEnded) onEnded();
       }
     };
@@ -573,11 +608,16 @@ export class AudioService {
         element.currentTime = sound.startTime;
       }
       await element.play();
-      if (cancelled()) { element.pause(); return false; }
+      if (cancelled()) {
+        if (![...this.activeNodes.values()].some(node => node !== playbackNode && node.element === element)) element.pause();
+        return false;
+      }
       return true;
     } catch (err) {
+      if (cancelled()) return false;
       console.warn("Audio play failed:", err);
-      this.activeNodes.delete(instanceKey);
+      if (this.activeNodes.get(instanceKey) === playbackNode) this.activeNodes.delete(instanceKey);
+      this.trimAudioPool();
       throw err;
     }
   }
@@ -598,6 +638,7 @@ export class AudioService {
       if (!node) return;
 
       const { element, gain, config, bufferSource } = node;
+      node.stopping = true;
       const fadeOut = !immediate && config.fadeOutEnabled ? (config.fadeOutDuration ?? 3.0) : 0;
       
       try {
@@ -605,12 +646,13 @@ export class AudioService {
         
         const finish = () => {
           const currentNode = this.activeNodes.get(key);
-          if (currentNode) {
+          if (currentNode === node) {
             if (currentNode.element === element && element) element.pause();
             if (currentNode.bufferSource === bufferSource && bufferSource) {
               try { currentNode.bufferSource.stop(); } catch (err) { console.warn(err); }
             }
             this.activeNodes.delete(key);
+            this.trimAudioPool();
           }
         };
         if (immediate) finish();

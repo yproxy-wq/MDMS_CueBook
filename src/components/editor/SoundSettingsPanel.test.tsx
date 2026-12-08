@@ -22,8 +22,8 @@ let root:Root;
 const update=vi.fn();
 const preview=vi.fn();
 const sound:SoundConfig={id:'sound-a',name:'雨',url:'https://example.com/rain.mp3',type:SoundType.BGM,volume:0.5,fadeInEnabled:true,fadeInDuration:3,fadeOutEnabled:false,loopEnabled:false};
-async function render(value=sound){
-  await act(()=>root.render(<SoundSettingsPanel sound={value} onUpdate={update} onRemove={vi.fn()} previewingSoundId={null} onTogglePreview={preview}/>));
+async function render(value=sound, previewingSoundId: string | null = null){
+  await act(()=>root.render(<SoundSettingsPanel sound={value} onUpdate={update} onRemove={vi.fn()} previewingSoundId={previewingSoundId} onTogglePreview={preview}/>));
 }
 function input(label:string){return container.querySelector('[aria-label="'+label+'"]') as HTMLInputElement;}
 async function setInput(element:HTMLInputElement|HTMLSelectElement,value:string){
@@ -54,7 +54,7 @@ describe('sound settings disclosure',()=>{
     const detail=container.querySelectorAll('details')[1];
     detail.open=true;
     expect(container.querySelector('[aria-label="ループ開始を現在の再生位置から設定"]')).toBeNull();
-    await render({...sound,loopEnabled:true,loopStart:5,loopEnd:25});
+    await render({...sound,loopEnabled:true,loopStart:5,loopEnd:25}, sound.id);
     expect(detail.open).toBe(true);
     expect(detail.querySelector('summary')!.textContent).toContain('5秒 → 25秒');
     await act(()=>(container.querySelector('[aria-label="ループ開始を現在の再生位置から設定"]') as HTMLButtonElement).click());
@@ -66,6 +66,17 @@ describe('sound settings disclosure',()=>{
     await setInput(container.querySelector('[aria-label="排他グループ"]') as HTMLSelectElement,'blue');
     expect(update).toHaveBeenCalledWith({chokeGroup:'blue'});
   });
+});
+
+it('disables audition and reset controls while stage audio is active', async () => {
+  await act(() => root.render(<SoundSettingsPanel sound={sound} onUpdate={update} onRemove={vi.fn()}
+    previewingSoundId={null} previewDisabled onTogglePreview={preview} />));
+  const play = container.querySelector<HTMLButtonElement>('[aria-label="音源を試聴"]')!;
+  const reset = container.querySelector<HTMLButtonElement>('[aria-label="再生位置を先頭に戻す"]')!;
+  expect(play.disabled).toBe(true);
+  expect(reset.disabled).toBe(true);
+  await act(() => play.click());
+  expect(preview).not.toHaveBeenCalled();
 });
 
 it('atomically replaces a pending URL after cloud upload without a stale debounce overwrite',async()=>{

@@ -1,3 +1,4 @@
+import { DeferredContent } from './DeferredContent';
 import { getR2AssetIdFromUrl } from '../services/R2AssetService';
 import { resolveR2Sound } from '../services/R2AudioPlayback';
 
@@ -11,22 +12,35 @@ import { audioService } from '../services/AudioService';
 import { User } from 'firebase/auth';
 
 // Import sub-components
-import { ScenarioTab } from './editor/ScenarioTab';
-import { CharactersTab } from './editor/CharactersTab';
 import { PhasesTab } from './editor/PhasesTab';
-import { SoundTab } from './editor/SoundTab';
 import type { AudioLibrarySyncStatus } from '../services/AudioLibrarySession';
-import { IdentityTab } from './editor/IdentityTab';
-import { MediaTab } from './editor/MediaTab';
-import { SnapshotsTab } from './editor/SnapshotsTab';
 import { ShortcutsGuideModal } from './modals/ShortcutsGuideModal';
+
+const ScenarioTab = React.lazy(() => import('./editor/ScenarioTab').then(module => ({ default: module.ScenarioTab })));
+const CharactersTab = React.lazy(() => import('./editor/CharactersTab').then(module => ({ default: module.CharactersTab })));
+const SoundTab = React.lazy(() => import('./editor/SoundTab').then(module => ({ default: module.SoundTab })));
+const IdentityTab = React.lazy(() => import('./editor/IdentityTab').then(module => ({ default: module.IdentityTab })));
+const MediaTab = React.lazy(() => import('./editor/MediaTab').then(module => ({ default: module.MediaTab })));
+const SnapshotsTab = React.lazy(() => import('./editor/SnapshotsTab').then(module => ({ default: module.SnapshotsTab })));
+
+export interface EditorTarget {
+  scenarioId: string;
+  phaseId: string;
+  section: 'script' | 'settings';
+  requestId: number;
+}
 
 interface EditorViewProps {
   scenario: Scenario;
   audioLibraryStatus?: AudioLibrarySyncStatus;
   user: User | null;
-  onUpdate: (updated: Scenario) => void;
+  onUpdate: (updated: Partial<Scenario>) => void;
   currentPhaseId: string;
+  target?: EditorTarget;
+  compact?: boolean;
+  isOpen?: boolean;
+  liveAudioActive?: boolean;
+  onPreviewStopChange?: (stop: (() => void) | null) => void;
   onExport?: () => void;
   onImport?: () => void;
   canUndo?: boolean;
@@ -36,18 +50,64 @@ interface EditorViewProps {
 }
 
 const EditorView: React.FC<EditorViewProps> = React.memo(({
-  scenario, user, onUpdate, audioLibraryStatus, canUndo = false, canRedo = false, onUndo, onRedo
+  scenario, user, onUpdate, audioLibraryStatus, canUndo = false, canRedo = false, onUndo, onRedo, currentPhaseId,
+  target, compact = false, isOpen = true, liveAudioActive = false, onPreviewStopChange,
 }) => {
   const [activeTab, setActiveTab] = useState<'phases' | 'sounds' | 'characters' | 'scenario' | 'identity' | 'media' | 'snapshots'>('phases');
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [previewingSoundId, setPreviewingSoundId] = useState<string | null>(null);
   const [collapsedPhases, setCollapsedPhases] = useState<Set<string>>(new Set());
   const [showShortcuts, setShowShortcuts] = useState<boolean>(false);
+  const [editingPhaseId, setEditingPhaseId] = useState(target?.phaseId || currentPhaseId);
+  const [settingsPhaseId, setSettingsPhaseId] = useState<string | undefined>(target?.section === 'settings' ? target.phaseId : undefined);
+  const [settingsRequest, setSettingsRequest] = useState(target?.requestId || 0);
+  const [selectedSoundId, setSelectedSoundId] = useState<string | null>(null);
+  const [handledTarget, setHandledTarget] = useState(target);
+  const [wasOpen, setWasOpen] = useState(isOpen);
 
   const phases = useMemo(() => scenario.phases || [], [scenario.phases]);
+  const editingPhase = phases.find(phase => phase.id === editingPhaseId) || phases.find(phase => phase.id === currentPhaseId) || phases[0];
+  if (target !== handledTarget && target?.scenarioId === scenario.id) {
+    setHandledTarget(target);
+    setEditingPhaseId(target.phaseId);
+    setActiveTab('phases');
+    setCollapsedPhases(previous => {
+      const next = new Set(previous);
+      next.delete(target.phaseId);
+      return next;
+    });
+    setSettingsPhaseId(target.section === 'settings' ? target.phaseId : undefined);
+    setSettingsRequest(target.requestId);
+  }
+  if (wasOpen !== isOpen) {
+    setWasOpen(isOpen);
+    if (!isOpen) {
+      setPreviewingSoundId(null);
+      setShowShortcuts(false);
+    }
+  }
+  const openPhaseSettings = () => {
+    if (!editingPhase) return;
+    setCollapsedPhases(prev => {
+      const next = new Set(prev);
+      next.delete(editingPhase.id);
+      return next;
+    });
+    setSettingsPhaseId(editingPhase.id);
+    setSettingsRequest(value => value + 1);
+    setActiveTab('phases');
+  };
 
   const updateScenario = useCallback((updates: Partial<Scenario>) => {
-    onUpdate({ ...scenario, ...updates });
+    if (updates.id && updates.id !== scenario.id) {
+      onUpdate(updates);
+      return;
+    }
+    // Older tabs return a complete scenario. Forward only their changed fields.
+    const changes = Object.fromEntries(Object.entries(updates).filter(([key, value]) =>
+      value !== scenario[key as keyof Scenario]
+    ));
+    if (Object.keys(changes).length > 0) onUpdate(changes);
   }, [onUpdate, scenario]);
 
   const togglePhaseCollapse = useCallback((id: string) => {
@@ -68,22 +128,40 @@ const EditorView: React.FC<EditorViewProps> = React.memo(({
 
   const previewRevision = useRef(0);
   const previewIdRef = useRef<string | null>(null);
+  const stopPreview = useCallback(() => {
+    previewRevision.current += 1;
+    if (previewIdRef.current) audioService.stop(previewIdRef.current, true);
+    previewIdRef.current = null;
+    setPreviewingSoundId(null);
+  }, []);
+  useEffect(() => {
+    onPreviewStopChange?.(stopPreview);
+    return () => onPreviewStopChange?.(null);
+  }, [onPreviewStopChange, stopPreview]);
+  useEffect(() => {
+    if (isOpen) return;
+    previewRevision.current += 1;
+    if (previewIdRef.current) audioService.stop(previewIdRef.current, true);
+    previewIdRef.current = null;
+  }, [isOpen]);
   useEffect(() => () => {
     previewRevision.current += 1;
-    if (previewIdRef.current) audioService.stop(previewIdRef.current);
+    if (previewIdRef.current) audioService.stop(previewIdRef.current, true);
     previewIdRef.current = null;
   }, [scenario.id]);
 
   useEffect(() => {
     if (previewingSoundId && !scenario.sounds.some(sound => sound.id === previewingSoundId)) {
+      if (previewIdRef.current) audioService.stop(previewIdRef.current, true);
       previewIdRef.current = null;
       previewRevision.current += 1;
     }
   }, [previewingSoundId, scenario.sounds]);
 
   const togglePreview = useCallback(async (sound: SoundConfig) => {
+    if (!isOpen || liveAudioActive) return;
     if (previewingSoundId && previewingSoundId !== sound.id) {
-      audioService.stop(previewingSoundId);
+      audioService.stop(previewingSoundId, true);
     }
 
     setPreviewError(null);
@@ -107,12 +185,12 @@ const EditorView: React.FC<EditorViewProps> = React.memo(({
       }
       console.warn('音源の試聴に失敗しました。', error);
     }
-  }, [previewingSoundId]);
+  }, [previewingSoundId, isOpen, liveAudioActive]);
 
-  const toolbarPos = scenario.editorToolbarPosition || 'left';
+  const toolbarPos = compact ? 'bottom' : scenario.editorToolbarPosition || 'left';
 
   return (
-    <div className={`flex h-full bg-[#050505] z-20 w-full overflow-hidden ${toolbarPos === 'bottom' ? 'flex-col' : 'flex-row'}`}>
+    <div className={`editor-workspace ${compact ? 'editor-workspace--compact' : ''} flex h-full bg-[#050505] z-20 w-full overflow-hidden ${toolbarPos === 'bottom' ? 'flex-col' : 'flex-row'}`}>
       {/* Sidebar / Toolbar */}
       <div className={`
         editor-navigation bg-black shrink-0 flex items-center
@@ -155,8 +233,28 @@ const EditorView: React.FC<EditorViewProps> = React.memo(({
       </div>
 
       {/* Main Content Area */}
-      <div className="flex-1 flex flex-col overflow-hidden relative bg-black/40">
-        <div className="flex-1 overflow-y-auto p-4 md:p-6 max-w-6xl mx-auto w-full scrollbar-thin">
+      <div className="min-w-0 min-h-0 flex-1 flex flex-col overflow-hidden relative bg-black/40">
+        <section aria-label="フェーズの演出設定" className="shrink-0 flex flex-wrap items-center gap-2 border-b border-white/10 px-4 py-2 bg-zinc-950">
+          <label className="editor-phase-target flex min-w-0 flex-1 items-center gap-2 text-sm text-white/70">
+            編集対象
+            <select aria-label="演出を調整するフェーズ" value={editingPhase?.id || ''} onChange={event => {
+              setEditingPhaseId(event.target.value);
+              setSettingsPhaseId(undefined);
+              setSettingsRequest(value => value + 1);
+            }}
+              className="min-h-[44px] min-w-0 flex-1 rounded-lg border border-white/15 bg-zinc-900 px-3 text-base text-white">
+              {phases.map((phase, index) => <option key={phase.id} value={phase.id}>{index + 1}. {phase.name}</option>)}
+            </select>
+          </label>
+          <button type="button" disabled={!editingPhase} onClick={openPhaseSettings} className="editor-context-action">タイマー・音源割当</button>
+          <button type="button" onClick={() => {
+            setSelectedSoundId(editingPhase?.onEnterSoundId || editingPhase?.recommendedSounds?.[0] || null);
+            setActiveTab('sounds');
+          }} className="editor-context-action">音源を調整</button>
+          <button type="button" onClick={() => setActiveTab('media')} className="editor-context-action">画像一覧</button>
+        </section>
+        <React.Suspense fallback={<div role="status" className="p-4 text-white/70">編集を読み込み中…</div>}>
+        <div className="editor-content min-h-0 flex-1 overflow-y-auto p-4 md:p-6 max-w-6xl mx-auto w-full scrollbar-thin">
 
           {activeTab === 'scenario' && (
             <ScenarioTab scenario={scenario} onUpdate={updateScenario} />
@@ -166,36 +264,47 @@ const EditorView: React.FC<EditorViewProps> = React.memo(({
             <CharactersTab scenario={scenario} onUpdate={updateScenario} />
           )}
 
-          {activeTab === 'sounds' && (
-            <>
+          {(
+            <DeferredContent active={activeTab === 'sounds'}>
+            <div hidden={activeTab !== 'sounds'}>
             {previewError && <p role="alert" className="mb-3 rounded-lg border border-red-400/20 bg-red-500/10 p-3 text-sm text-red-200">{previewError}</p>}
             <SoundTab
+              selectionId={selectedSoundId}
+              onSelectionChange={setSelectedSoundId}
               syncStatus={audioLibraryStatus}
               user={user}
               scenario={scenario}
-              onUpdate={onUpdate}
+              onUpdate={updateScenario}
               previewingSoundId={scenario.sounds.some(sound => sound.id === previewingSoundId) ? previewingSoundId : null}
+              previewDisabled={liveAudioActive}
               onTogglePreview={togglePreview}
               onStopPreview={soundId => {
                 if (previewIdRef.current === soundId || previewingSoundId === soundId) {
-                  previewRevision.current += 1;
-                  previewIdRef.current = null;
-                  setPreviewingSoundId(null);
+                  stopPreview();
                 }
               }}
             />
-            </>
+            </div>
+            </DeferredContent>
           )}
 
-          {activeTab === 'phases' && (
+          {(
+            <div hidden={activeTab !== 'phases'}>
             <PhasesTab
               scenario={scenario}
               onUpdate={updateScenario}
               collapsedPhases={collapsedPhases}
               onToggleCollapse={togglePhaseCollapse}
               onSetAllCollapsed={setAllCollapsed}
+              settingsPhaseId={settingsPhaseId}
+              settingsRequest={settingsRequest}
+              focusedPhaseId={compact ? editingPhase?.id : undefined}
+              navigationPhaseId={editingPhase?.id}
+              target={target}
+              isVisible={isOpen && activeTab === 'phases'}
               onTabChange={setActiveTab}
             />
+            </div>
           )}
 
           {activeTab === 'media' && (
@@ -218,6 +327,7 @@ const EditorView: React.FC<EditorViewProps> = React.memo(({
           )}
         </div>
 
+        </React.Suspense>
         <ShortcutsGuideModal
           isOpen={showShortcuts}
           onClose={() => setShowShortcuts(false)}

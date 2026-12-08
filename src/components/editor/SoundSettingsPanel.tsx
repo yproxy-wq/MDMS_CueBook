@@ -15,10 +15,11 @@ import { motion, AnimatePresence } from 'motion/react';
 interface PlaybackMonitorProps {
   sound: SoundConfig;
   previewingSoundId: string | null;
+  previewDisabled?: boolean;
   onTogglePreview: (sound: SoundConfig) => void;
 }
 
-const PlaybackMonitor: React.FC<PlaybackMonitorProps> = React.memo(({ sound, previewingSoundId, onTogglePreview }) => {
+const PlaybackMonitor: React.FC<PlaybackMonitorProps> = React.memo(({ sound, previewingSoundId, previewDisabled, onTogglePreview }) => {
   const [playbackStats, setPlaybackStats] = useState<{current: number, duration: number, isLoading: boolean} | null>(null);
   const isTarget = previewingSoundId === sound.id;
 
@@ -47,7 +48,7 @@ const PlaybackMonitor: React.FC<PlaybackMonitorProps> = React.memo(({ sound, pre
           <motion.button
             whileHover={{ scale: 1.05 }}
             whileTap={{ scale: 0.95 }}
-            disabled={isLoading}
+            disabled={isLoading || !isTarget || previewDisabled}
             onClick={() => audioService.resetToStart(sound.id)}
             className={`w-[44px] h-[44px] rounded-lg bg-white/5 border border-white/10 text-white/40 hover:text-white hover:bg-white/10 transition-all flex items-center justify-center shadow-lg ${isLoading && 'opacity-20'}`}
             aria-label="再生位置を先頭に戻す"
@@ -58,7 +59,7 @@ const PlaybackMonitor: React.FC<PlaybackMonitorProps> = React.memo(({ sound, pre
           <motion.button
             whileHover={{ scale: 1.05 }}
             whileTap={{ scale: 0.95 }}
-            disabled={isLoading}
+            disabled={isLoading || previewDisabled}
             aria-label={isPlaying ? '試聴を一時停止' : '音源を試聴'}
             onClick={() => onTogglePreview(sound)}
             className={`w-[44px] h-[44px] rounded-lg transition-all shrink-0 flex items-center justify-center shadow-lg ${isLoading ? 'bg-white/5 text-white/20' : isPlaying ? 'bg-white text-black ring-4 ring-white/20' : 'bg-sky-500 text-white shadow-sky-500/20'}`}
@@ -218,7 +219,7 @@ const LoopSettings = React.memo(function LoopSettings({sound, onUpdate, captureT
     </div>}
   </SoundSettingSection>;
 });
-const FadeSettings = React.memo(function FadeSettings({sound, onUpdate}: {sound:SoundConfig; onUpdate:(updates:Partial<SoundConfig>)=>void}) {
+const FadeSettings = React.memo(function FadeSettings({sound, onUpdate, canCapture}: {sound:SoundConfig; onUpdate:(updates:Partial<SoundConfig>)=>void; canCapture: boolean}) {
   const controls = [
     { field:'fadeIn' as const, label:'イン', enabled:sound.fadeInEnabled, duration:sound.fadeInDuration, curve:sound.fadeInCurve },
     { field:'fadeOut' as const, label:'アウト', enabled:sound.fadeOutEnabled, duration:sound.fadeOutDuration, curve:sound.fadeOutCurve },
@@ -234,6 +235,7 @@ const FadeSettings = React.memo(function FadeSettings({sound, onUpdate}: {sound:
           <SettingInput label={'フェード' + control.label + '時間'} val={control.duration || 0}
             onUpdate={value => onUpdate({[control.field + 'Duration']:value})}
             onCapture={() => {
+              if (!canCapture) return;
               const stats=audioService.getPlaybackStats(sound.id);
               if (!stats) return;
               const value=control.field === 'fadeIn' ? stats.current - (sound.startTime || 0) : (sound.endTime || stats.duration) - stats.current;
@@ -263,11 +265,12 @@ interface SoundSettingsPanelProps {
   onUpdate: (updates: Partial<SoundConfig>) => void;
   onRemove: () => void;
   previewingSoundId: string | null;
+  previewDisabled?: boolean;
   onTogglePreview: (sound: SoundConfig) => void;
 }
 
 export const SoundSettingsPanel: React.FC<SoundSettingsPanelProps> = React.memo(({
-  sound, scenarioId, user = null, onSourceChange, onUpdate, onRemove, previewingSoundId, onTogglePreview
+  sound, scenarioId, user = null, onSourceChange, onUpdate, onRemove, previewingSoundId, previewDisabled, onTogglePreview
 }) => {
   const nameInputRef = useRef<HTMLInputElement>(null);
   const urlInputRef = useRef<HTMLInputElement>(null);
@@ -295,9 +298,10 @@ export const SoundSettingsPanel: React.FC<SoundSettingsPanelProps> = React.memo(
     pendingEditsRef.current = {};
   }, [sound.id]);
   const captureTime = useCallback((field: 'startTime' | 'endTime' | 'loopStart' | 'loopEnd') => {
+    if (previewingSoundId !== sound.id || previewDisabled) return;
     const stats = audioService.getPlaybackStats(sound.id);
     if (stats) onUpdate({ [field]: Math.round(stats.current * 100) / 100 });
-  }, [sound.id, onUpdate]);
+  }, [sound.id, onUpdate, previewingSoundId, previewDisabled]);
 
   return (
     <AnimatePresence mode="wait">
@@ -409,7 +413,7 @@ export const SoundSettingsPanel: React.FC<SoundSettingsPanelProps> = React.memo(
                 if (urlTimeoutRef.current) clearTimeout(urlTimeoutRef.current);
                 const edits = pendingEditsRef.current;
                 pendingEditsRef.current = {};
-                audioService.stop(sound.id, true);
+                if (previewingSoundId === sound.id) audioService.stop(sound.id, true);
                 onSourceChange?.();
                 latestUpdateRef.current({ ...edits, ...updates });
               }} />}
@@ -438,13 +442,15 @@ export const SoundSettingsPanel: React.FC<SoundSettingsPanelProps> = React.memo(
             <PlaybackMonitor
               sound={sound}
               previewingSoundId={previewingSoundId}
+              previewDisabled={previewDisabled}
               onTogglePreview={onTogglePreview}
             />
 
+            {previewDisabled && <p className="text-xs text-amber-200/80">公演音の再生中は試聴できません。音源の設定は編集できます。</p>}
             <div className="border-t border-white/10">
               <RangeSettings sound={sound} onUpdate={onUpdate} captureTime={captureTime} />
               <LoopSettings sound={sound} onUpdate={onUpdate} captureTime={captureTime} />
-              <FadeSettings sound={sound} onUpdate={onUpdate} />
+              <FadeSettings sound={sound} onUpdate={onUpdate} canCapture={previewingSoundId === sound.id && !previewDisabled} />
               <SoundSettingSection title="排他グループ" summary={({red:'レッド',blue:'ブルー',green:'グリーン',yellow:'イエロー'} as Record<string,string>)[sound.chokeGroup || ''] || '指定なし'}>
                 <div className="space-y-1.5">
                   <div className="bg-white/5 pr-2 rounded-lg border border-white/5 flex items-center gap-2">
