@@ -46,7 +46,7 @@ export default function TabletWorkspace({ phases, currentPhaseId, previewPhaseId
         <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-white/10 bg-zinc-950 px-3 py-2 text-xs">
           <span>進行中：{phases.find(phase => phase.id === currentPhaseId)?.name || '未開始'}</span>
           {viewedPhase && viewedPhase.id !== currentPhaseId && <><span className="text-amber-200">閲覧中：{viewedPhase.name}</span><button type="button" onClick={() => onPhasePreview(currentPhaseId)} className="phase-context-action">進行中の台本へ</button></>}
-          <button type="button" disabled={previewIndex < 0 || previewIndex >= phases.length - 1} onClick={onNextPhase} className="phase-context-action">次へ進行 <ChevronRight size={16} /></button>
+          <button type="button" disabled={previewIndex < 0 || previewIndex >= phases.length - 1} onClick={onNextPhase} className="phase-context-action">次のフェーズを表示 <ChevronRight size={16} /></button>
         </div>
         <div id="tablet-script-panel" role="tabpanel" hidden={tabletWorkspaceTab !== 'script'} className="min-h-0 flex-1 overflow-hidden">
           {script}

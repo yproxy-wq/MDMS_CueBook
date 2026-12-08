@@ -2250,7 +2250,7 @@ function App() {
                   {viewedPhase && viewedPhase.id !== state.currentPhaseId && <button type="button" onClick={() => handlePhasePreview(state.currentPhaseId)} className="phase-context-action">進行中の台本へ</button>}
                   <button type="button" aria-expanded={showTabletPhaseList} aria-controls="tablet-phase-list" onClick={() => setShowTabletPhaseList(value => !value)} className="phase-context-action">全フェーズ</button>
                   <button type="button" disabled={currentPhaseIndex < 0 || currentPhaseIndex >= state.currentScenario.phases.length - 1}
-                    onClick={handleNextPhase} className="phase-context-action" aria-label="閲覧中の次のフェーズへ進行する">次へ進行 <ChevronRight size={16} /></button>
+                    onClick={handleNextPhase} className="phase-context-action" aria-label="次のフェーズを表示">次のフェーズを表示 <ChevronRight size={16} /></button>
                 </section>
                 <div id="tablet-phase-list" hidden={!showTabletPhaseList} className="tablet-reading-phase-nav w-full h-16 bg-[#0a0a0b] border-b border-white/20 flex items-center justify-between px-3 md:px-5 shrink-0 z-50 select-none">
                   {/* Left Area: Horizontal scrollable Phase Card Track */}
