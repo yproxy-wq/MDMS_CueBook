@@ -340,6 +340,8 @@ const ScriptViewer: React.FC<ScriptViewerProps> = React.memo(({
       )}
       <button 
         onClick={() => setIsChecklistFolded(!isChecklistFolded)}
+        aria-label={isChecklistFolded ? '進行チェックを開く' : '進行チェックを閉じる'}
+        aria-expanded={!isChecklistFolded}
         className={`absolute left-1/2 -translate-x-1/2 w-12 h-6 bg-black/80 border border-white/30 rounded-full flex items-center justify-center transition-all z-[60] shadow-2xl backdrop-blur-md hover:border-white/60 group
           ${posLabel === 'top' ? '-bottom-3' : '-top-3'}
         `}
@@ -361,9 +363,9 @@ const ScriptViewer: React.FC<ScriptViewerProps> = React.memo(({
 
       <div className={`w-full overflow-hidden flex flex-col transition-all duration-300 ${isChecklistFolded ? 'h-12' : 'max-h-[30vh]'}`}>
         <div className="w-full flex items-center px-4 py-3 text-white/75 shrink-0 justify-between">
-          <div className="flex items-center gap-2 uppercase tracking-widest text-[9px] font-bold font-cinzel">
-            <CheckSquare size={12} />
-            <span>CHECKLIST ({posLabel})</span>
+          <div className="flex items-center gap-2 text-sm font-bold">
+            <CheckSquare size={16} />
+            <span>進行チェック</span>
             {!isPreviewing && onUpdateScenario && (
               <button
                 onClick={(e) => {
@@ -382,7 +384,7 @@ const ScriptViewer: React.FC<ScriptViewerProps> = React.memo(({
             {isPreviewing && !isChecklistFolded && (
                <div className="flex items-center gap-1.5 px-2 py-0.5 rounded bg-sky-500/10 border border-sky-500/20 text-sky-500 scale-90">
                   <BookOpen size={10} />
-                  <span className="text-[8px] font-black font-cinzel uppercase tracking-widest">Preview Mode - Read Only</span>
+                  <span className="text-xs font-bold">閲覧中・操作不可</span>
                </div>
             )}
           </div>
@@ -399,7 +401,7 @@ const ScriptViewer: React.FC<ScriptViewerProps> = React.memo(({
                   onChange={() => onToggleChecklist && onToggleChecklist(phase.id, i)}
                   className="w-4 h-4 rounded border-white/20 bg-transparent text-red-700 focus:ring-0 cursor-pointer disabled:cursor-default shrink-0" 
                 />
-                <span className={`text-[11px] transition-colors leading-relaxed break-words ${phase.checklistResults?.[i] ? 'text-white/45 line-through' : 'text-white/95 group-hover:text-white'}`}>
+                <span className={`text-sm transition-colors leading-relaxed break-words ${phase.checklistResults?.[i] ? 'text-white/60 line-through' : 'text-white/95 group-hover:text-white'}`}>
                   {item}
                 </span>
               </label>
@@ -520,7 +522,7 @@ const ScriptViewer: React.FC<ScriptViewerProps> = React.memo(({
 
   const renderBlock = useCallback((block: ProcessedBlock) => {
     switch (block.type) {
-      case 'markdown':
+      case 'markdown': {
         return (
           <div className="prose prose-invert prose-red max-w-none prose-headings:mt-0 first:prose-p:mt-0">
             {block.label && (
@@ -529,11 +531,12 @@ const ScriptViewer: React.FC<ScriptViewerProps> = React.memo(({
               </div>
             )}
             <div 
-              className="markdown-content font-sans text-white/90 leading-relaxed text-[13px] md:text-[14px] bg-white/[0.02] p-5 md:p-6 md:pt-4 rounded-xl border border-white/5 shadow-inner script-text-dynamic"
+              className={`markdown-content font-sans text-white/90 leading-relaxed text-[13px] md:text-[14px] p-5 md:p-6 md:pt-4 rounded-xl border shadow-inner script-text-dynamic ${block.label?.trim() === '読み上げ' ? 'bg-sky-500/10 border-sky-400/40' : block.label?.trim() === 'GMメモ' ? 'bg-amber-500/10 border-amber-400/40' : 'bg-white/[0.02] border-white/5'}`}
               dangerouslySetInnerHTML={{ __html: block.html || '' }}
             />
           </div>
         );
+      }
       case 'outline':
         return <OutlineBlock key={JSON.stringify([scenario.id, phase.id, block.id, block.content])} nodes={block.nodes || []} label={block.label} />;
       case 'pdf': {

@@ -30,6 +30,8 @@ import { v4 as uuidv4 } from 'uuid';
 import LiveHeader from './components/LiveHeader';
 import ScriptViewer from './components/ScriptViewer';
 import SoundBoard from './components/SoundBoard';
+import AudioConsole from './components/AudioConsole';
+import TabletWorkspace from './components/TabletWorkspace';
 import TimerCard from './components/Timer';
 import { AppModals } from './components/modals/AppModals';
 import { PhaseSearchModal } from './components/modals/PhaseSearchModal';
@@ -203,6 +205,15 @@ function App() {
     setEditorMode(true);
   }, [setEditorMode]);
 
+  const openSoundEditor = useCallback((soundId?: string) => {
+    setEditorTarget(previous => ({
+      scenarioId: currentScenarioRef.current.id,
+      phaseId: latestStateRef.current.previewPhaseId || latestStateRef.current.currentPhaseId,
+      section: 'sounds', soundId, requestId: (previous?.requestId || 0) + 1,
+    }));
+    setEditorMode(true);
+  }, [setEditorMode]);
+
   const toggleEditorMode = useCallback(() => {
     if (state.isEditorMode) closeEditor();
     else setEditorMode(true);
@@ -346,8 +357,10 @@ function App() {
     }
   }, [migrationToast]);
 
+  const [showLegacyWorkspace, setShowLegacyWorkspace] = useState(false);
   const layoutMode = useMemo(() => {
     const preset = state.currentScenario.layoutPreset || 'auto';
+    if (showLegacyWorkspace && preset === 'auto') return '3-column';
     if (preset === 'pc') return '3-column';
     if (preset === 'tablet') return '2-column';
     if (preset === 'mobile') return '1-column';
@@ -358,9 +371,11 @@ function App() {
     if (windowSize.width < 768) return '1-column';
     if (windowSize.width < 1200 || windowSize.height < 700) return '2-column';
     return '3-column';
-  }, [state.currentScenario.layoutPreset, state.currentScenario.columnLayoutMode, windowSize.width, windowSize.height]);
+  }, [state.currentScenario.layoutPreset, state.currentScenario.columnLayoutMode, windowSize.width, windowSize.height, showLegacyWorkspace]);
 
   const isSpecialExtendedLayout = false;
+  const usesAutoLayout = !state.currentScenario.layoutPreset || state.currentScenario.layoutPreset === 'auto';
+  const isStandardWorkspace = usesAutoLayout && !showLegacyWorkspace;
 
   const progressNavPosition = useMemo(() => {
     if (state.currentScenario.progressNavPosition) return state.currentScenario.progressNavPosition;
@@ -375,9 +390,9 @@ function App() {
   const scrollRef = useRef<HTMLDivElement>(null);
 
   const showTopVolume = useMemo(() =>
-    state.isEditorMode || layoutMode === '1-column' || isTabletVertical ||
+    state.isEditorMode || layoutMode === '1-column' || isTabletVertical || isTabletVerticalCompact || isStandardWorkspace ||
     state.currentScenario.masterVolumePosition === 'top' || !state.currentScenario.masterVolumePosition
-  , [state.isEditorMode, state.currentScenario.masterVolumePosition, layoutMode, isTabletVertical]);
+  , [state.isEditorMode, state.currentScenario.masterVolumePosition, layoutMode, isTabletVertical, isTabletVerticalCompact, isStandardWorkspace]);
 
 
   // Local videos hook
@@ -506,7 +521,7 @@ function App() {
     }
   }, [state.currentScenario.title, state.currentScenario.audioPreferences]);
 
-  const { handleStopSound, handleStopAllSounds: stopAllStageSounds, handlePlaySound: playStageSound } = useAudioController(state, setState, activateAudioWithPrefs, message => {
+  const { handleStopSound, handleConsoleStopSound, handlePauseSound, handleResumeSound, pausedSounds, handleStopAllSounds: stopAllStageSounds, handlePlaySound: playStageSound } = useAudioController(state, setState, activateAudioWithPrefs, message => {
     setMigrationToast({ show: true, title: '音声を再生できませんでした', description: message, type: 'warning' });
   });
   const handlePlaySound = useCallback(async (sound: SoundConfig) => {
@@ -1023,8 +1038,12 @@ function App() {
         // 設定変更（部分更新）の場合：既存データを維持しつつ変更点のみ適用
         // 音源のリストが更新された場合、再生中の音源の音量を同期させる
         if (update.sounds) {
+          const previousSounds = new Map((prev.currentScenario.sounds || []).map(sound => [sound.id, sound]));
           update.sounds.forEach(s => {
-            audioService.updateVolume(s.id, s.volume ?? 1.0);
+            const previous = previousSounds.get(s.id);
+            if (previous && (previous.volume ?? 1) !== (s.volume ?? 1)) {
+              audioService.updateVolume(s.id, s.volume ?? 1);
+            }
           });
         }
         return {
@@ -1919,6 +1938,7 @@ function App() {
             </button>
           </div>
         </div>
+        {usesAutoLayout && <button type="button" onClick={() => setShowLegacyWorkspace(value => !value)} className="phase-context-action shrink-0">{showLegacyWorkspace ? '新しい画面へ' : '従来の画面へ'}</button>}
         <SyncQuickControls
           embedded
           syncConfig={normalizeSyncConfig(state.syncConfig)}
@@ -2036,8 +2056,8 @@ function App() {
         scenarioSwitching={scenarioSwitching}
       />
 
-      {layoutMode !== '2-column' && !state.isEditorMode && liveControlBar}
-      {(layoutMode === '2-column' || state.isEditorMode) && performanceControlBar}
+      {layoutMode !== '2-column' && !state.isEditorMode && !isStandardWorkspace && !(usesAutoLayout && showLegacyWorkspace) && liveControlBar}
+      {(layoutMode === '2-column' || state.isEditorMode || isStandardWorkspace || (usesAutoLayout && showLegacyWorkspace)) && performanceControlBar}
 
       {!state.isEditorMode && activeTimer && activeTimerState && layoutMode === '1-column' && (state.currentScenario.timerDisplayPosition === 'header' || state.currentScenario.timerDisplayPosition === 'both') && (
         <div className="flex items-center justify-between px-4 py-2 bg-[#0a0a0b] border-b border-white/10 z-30 shrink-0">
@@ -2070,7 +2090,7 @@ function App() {
           <div className="live-workspace h-full min-w-0 min-h-0 w-full flex flex-col relative overflow-hidden"
             inert={state.isEditorMode && editorExpanded}
             onTouchStart={handleTouchStart} onTouchEnd={handleTouchEnd}>
-            {progressNavPosition === 'top' && (
+            {progressNavPosition === 'top' && !isTabletVerticalCompact && !isStandardWorkspace && (
               <PhaseProgressNav
                 scenario={state.currentScenario}
                 activePhaseId={state.currentPhaseId}
@@ -2168,6 +2188,49 @@ function App() {
                 )}
               </div>
             </div>
+          ) : isTabletVerticalCompact || isStandardWorkspace ? (
+            <TabletWorkspace
+              phases={state.currentScenario.phases || []}
+              currentPhaseId={state.currentPhaseId}
+              previewPhaseId={state.previewPhaseId}
+              onPhasePreview={handlePhasePreview}
+              onNextPhase={handleNextPhase}
+              script={viewedPhase && (
+                <ScriptViewer
+                  phase={viewedPhase}
+                  onEditPhase={openPhaseEditor}
+                  scenario={state.currentScenario}
+                  scenarioTitle={state.currentScenario.title}
+                  onToggleChecklist={handleToggleChecklist}
+                  isPreviewing={false}
+                  activeImageId={state.activeImageId}
+                  onShowImage={handleShowImage}
+                  pdfPageStates={state.pdfPageStates || EMPTY_PDF_PAGE_STATES}
+                  onSetPdfPageState={handleSetPdfPageState}
+                  onOpenSync={handleOpenSync}
+                  onUpdateScenario={handleUpdateScenario}
+                />
+              )}
+              audio={(
+                <AudioConsole
+                  scenarioId={state.currentScenario.id}
+                  scenarioTitle={state.currentScenario.title}
+                  sounds={state.currentScenario.sounds || []}
+                  isPlaying={state.isPlaying || {}}
+                  onToggleSound={handleToggleSound}
+                  onPlaySound={handlePlaySound}
+                  onPauseSound={handlePauseSound}
+                  onResumeSound={handleResumeSound}
+                  pausedSounds={pausedSounds}
+                  onStopSound={handleConsoleStopSound}
+                  onUpdateSoundConfig={handleUpdateSoundConfig}
+                  onAddSound={() => openSoundEditor()}
+                  onEditSound={openSoundEditor}
+                  previewPhaseId={viewedPhase?.id || state.previewPhaseId}
+                  phases={state.currentScenario.phases || []}
+                />
+              )}
+            />
           ) : layoutMode === '2-column' || layoutMode === '1-column' ? (
             /* --- EXPERIMENTAL LAYOUT B / TABLET VERTICAL / NEW MOBILE (Integrated Cockpit) --- */
             <div
@@ -2709,7 +2772,7 @@ function App() {
           )}
             </div>
 
-            {progressNavPosition === 'bottom' && (
+            {progressNavPosition === 'bottom' && !isTabletVerticalCompact && !isStandardWorkspace && (
               <PhaseProgressNav
                 scenario={state.currentScenario}
                 activePhaseId={state.currentPhaseId}

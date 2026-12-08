@@ -2,7 +2,7 @@ import type { User } from 'firebase/auth';
 import { BizAudioUpload } from './BizAudioUpload';
 import { isR2AssetUrl } from '../../services/R2AssetService';
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { SoundConfig, SoundType } from '../../types';
+import { Phase, SoundConfig, SoundType } from '../../types';
 import { audioService } from '../../services/AudioService';
 import { buildFadeCurvePath, FADE_CURVES, normalizeFadeCurve } from '../../utils/fadeCurve';
 import {
@@ -259,6 +259,8 @@ const FadeSettings = React.memo(function FadeSettings({sound, onUpdate, canCaptu
 
 interface SoundSettingsPanelProps {
   scenarioId?: string;
+  scenarioTitle?: string;
+  phases?: Phase[];
   user?: User | null;
   onSourceChange?: () => void;
   sound: SoundConfig;
@@ -270,7 +272,7 @@ interface SoundSettingsPanelProps {
 }
 
 export const SoundSettingsPanel: React.FC<SoundSettingsPanelProps> = React.memo(({
-  sound, scenarioId, user = null, onSourceChange, onUpdate, onRemove, previewingSoundId, previewDisabled, onTogglePreview
+  sound, scenarioId, scenarioTitle, phases = [], user = null, onSourceChange, onUpdate, onRemove, previewingSoundId, previewDisabled, onTogglePreview
 }) => {
   const nameInputRef = useRef<HTMLInputElement>(null);
   const urlInputRef = useRef<HTMLInputElement>(null);
@@ -365,6 +367,11 @@ export const SoundSettingsPanel: React.FC<SoundSettingsPanelProps> = React.memo(
         </div>
 
         <div className="flex-1 overflow-y-auto p-4 space-y-4 scrollbar-thin">
+          {scenarioId && <fieldset className="space-y-2 rounded-lg border border-white/10 p-3 text-sm text-white/70">
+            <legend className="px-1 text-xs">シナリオ・フェーズの関連付け</legend>
+            <label className="flex min-h-11 items-center gap-2"><input type="checkbox" checked={sound.scenarioId === scenarioId} onChange={e => onUpdate(e.target.checked ? { scenarioId, phaseIds: [] } : { scenarioId: undefined, phaseIds: [] })} />{scenarioTitle || '現在のシナリオ'}</label>
+            {sound.scenarioId === scenarioId && phases.map((phase, index) => <label key={phase.id} className="flex min-h-11 items-center gap-2"><input type="checkbox" checked={(sound.phaseIds || []).includes(phase.id)} onChange={e => onUpdate({ phaseIds: e.target.checked ? [...(sound.phaseIds || []), phase.id] : (sound.phaseIds || []).filter(id => id !== phase.id) })} />P{index + 1} {phase.name}</label>)}
+          </fieldset>}
           {/* Simple Settings Row */}
           <section className="grid grid-cols-1 md:grid-cols-[minmax(0,2fr)_minmax(180px,1fr)] gap-4">
             <div className="space-y-1.5">

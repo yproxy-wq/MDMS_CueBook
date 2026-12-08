@@ -1,7 +1,7 @@
 
 import { FadeCurve, SoundConfig, SoundType } from '../types';
 import { networkMonitor } from './NetworkMonitor';
-import { createFadeCurve, normalizeFadeCurve } from '../utils/fadeCurve';
+import { createFadeCurve, getFadeCurveProgress, normalizeFadeCurve } from '../utils/fadeCurve';
 
 const MAX_DECODED_CACHE_BYTES = 64 * 1024 * 1024;
 const MAX_DECODED_CACHE_ENTRIES = 100;
@@ -9,6 +9,8 @@ const MAX_STREAM_CACHE_ENTRIES = 20;
 
 export class AudioService {
   private playbackGeneration = 0;
+  private effectCounter = 0;
+  private pendingEffects = new Map<string, Set<{ volume?: number }>>();
   private soundGenerations = new Map<string, number>();
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
@@ -40,6 +42,16 @@ export class AudioService {
     stopping?: boolean;
     fadeOutDuration?: number;
     config: SoundConfig;
+    buffer?: AudioBuffer;
+    offset?: number;
+    end?: number;
+    startedAt?: number;
+    paused?: boolean;
+    onEnded?: () => void;
+    volume?: number;
+    fadeGain?: GainNode;
+    initialOffset?: number;
+    streamPoolKey?: string;
   }> = new Map();
 
   constructor() {
@@ -105,6 +117,28 @@ export class AudioService {
     const currentVolume = Math.max(0, param.value);
     param.setValueAtTime(currentVolume, now);
     param.setValueCurveAtTime(createFadeCurve(curve, currentVolume, 0), now, duration);
+  }
+
+  private scheduleEffectEnvelope(gain: GainNode, config: SoundConfig, start: number, end: number, position: number) {
+    const now = this.ctx!.currentTime;
+    const fadeIn = config.fadeInEnabled ? Math.min(Math.max(0, config.fadeInDuration ?? 3), end - start) : 0;
+    const fadeOut = config.fadeOutEnabled ? Math.min(Math.max(0, config.fadeOutDuration ?? 3), end - start - fadeIn) : 0;
+    const fadeOutStart = end - fadeOut;
+    const valueAt = (at: number) => {
+      if (fadeIn > 0 && at < start + fadeIn) return getFadeCurveProgress(config.fadeInCurve, (at - start) / fadeIn);
+      if (fadeOut > 0 && at > fadeOutStart) return 1 - getFadeCurveProgress(config.fadeOutCurve, (at - fadeOutStart) / fadeOut);
+      return 1;
+    };
+    const param = gain.gain;
+    param.cancelScheduledValues(0);
+    param.setValueAtTime(valueAt(position), now);
+    const schedule = (from: number, to: number) => {
+      if (to <= from) return;
+      const values = Float32Array.from({ length: 32 }, (_, i) => valueAt(from + (to - from) * i / 31));
+      param.setValueCurveAtTime(values, now + from - position, to - from);
+    };
+    if (position < start + fadeIn) schedule(position, start + fadeIn);
+    if (fadeOut > 0 && position < end) schedule(Math.max(position, fadeOutStart), end);
   }
 
   private cacheDecodedBuffer(url: string, buffer: AudioBuffer) {
@@ -331,6 +365,7 @@ export class AudioService {
   stopAll() {
     this.playbackGeneration += 1;
     this.activeNodes.forEach((node) => {
+      node.stopping = true;
       if (node.element) node.element.pause();
       if (node.bufferSource) try { node.bufferSource.stop(); } catch (e) { console.warn(e); }
       if (this.ctx) {
@@ -339,6 +374,7 @@ export class AudioService {
       }
     });
     this.activeNodes.clear();
+    this.pendingEffects.clear();
     this.trimAudioPool();
   }
 
@@ -372,22 +408,77 @@ export class AudioService {
   }
 
   public pause(id: string) {
-    const node = this.activeNodes.get(id);
-    if (node && node.element) {
-      node.element.pause();
-    }
+    // Invalidate pending decode requests without changing already active instances.
+    this.soundGenerations.set(id, (this.soundGenerations.get(id) || 0) + 1);
+    this.activeNodes.forEach(node => {
+      if (node.config.id !== id || node.stopping || node.paused) return;
+      if (node.element) node.element.pause();
+      if (node.bufferSource && node.buffer && this.ctx) {
+        node.offset = Math.min(node.end ?? node.buffer.duration, (node.offset ?? 0) + this.ctx.currentTime - (node.startedAt ?? this.ctx.currentTime));
+        node.paused = true;
+        (node.fadeGain || node.gain).gain.cancelScheduledValues(0);
+        const source = node.bufferSource;
+        node.bufferSource = undefined;
+        try { source.stop(); } catch { /* already ended */ }
+      } else if (node.element) node.paused = true;
+    });
+  }
+
+  public async resume(id: string): Promise<boolean> {
+    const pending: Promise<void>[] = [];
+    let resumed = false;
+    this.activeNodes.forEach((node, key) => {
+      if (node.config.id !== id || !node.paused || node.stopping) return;
+      resumed = true;
+      if (this.ctx && node.volume !== undefined) {
+        node.gain.gain.cancelScheduledValues(this.ctx.currentTime);
+        node.gain.gain.setValueAtTime(node.volume, this.ctx.currentTime);
+      }
+      if (node.element) {
+        node.paused = false;
+        const element = node.element;
+        pending.push(element.play().then(() => {
+          if (this.activeNodes.get(key) !== node && ![...this.activeNodes.values()].some(item => item.element === element)) element.pause();
+        }).catch(error => { if (this.activeNodes.get(key) === node) node.paused = true; throw error; }));
+      } else if (node.buffer && this.ctx && node.gain) {
+        const offset = node.offset ?? 0;
+        const end = node.end ?? node.buffer.duration;
+        if (end <= offset) { node.paused = false; this.finishEffect(key); return; }
+        const source = this.ctx.createBufferSource();
+        source.buffer = node.buffer;
+        source.connect(node.gain);
+        node.bufferSource = source;
+        this.scheduleEffectEnvelope(node.fadeGain || node.gain, node.config, node.initialOffset ?? 0, end, offset);
+        node.startedAt = this.ctx.currentTime;
+        node.paused = false;
+        source.onended = () => this.finishEffect(key, source);
+        source.start(0, offset, end - offset);
+      }
+    });
+    await Promise.all(pending);
+    return resumed;
+  }
+
+  private finishEffect(key: string, source?: AudioBufferSourceNode) {
+    const node = this.activeNodes.get(key);
+    if (!node || node.stopping || node.paused || (source && node.bufferSource !== source)) return;
+    this.activeNodes.delete(key);
+    this.trimAudioPool();
+    node.onEnded?.();
   }
 
   public updateVolume(id: string, volume: number) {
-    const node = this.activeNodes.get(id);
-    if (node && node.gain && this.ctx) {
+    this.pendingEffects.get(id)?.forEach(token => { token.volume = volume; });
+    this.activeNodes.forEach(node => {
+      if (node.config.id !== id || !this.ctx || node.stopping) return;
       try {
+        node.volume = volume;
         node.gain.gain.cancelScheduledValues(this.ctx.currentTime);
         node.gain.gain.setTargetAtTime(volume, this.ctx.currentTime, 0.05);
       } catch (err) {
         console.warn(`Failed to update volume for ${id}:`, err);
       }
-    }
+    });
   }
 
   /**
@@ -410,12 +501,13 @@ export class AudioService {
     });
   }
 
-  private getOrBufferSource(url: string, forPlayback = true): { element: HTMLAudioElement, source: MediaElementAudioSourceNode, gain: GainNode } | null {
+  private getOrBufferSource(url: string, forPlayback = true, instanceKey?: string): { element: HTMLAudioElement, source: MediaElementAudioSourceNode, gain: GainNode } | null {
     this.init();
     const streamUrl = this.transformUrl(url);
     if (!streamUrl) return null;
 
-    let cached = this.audioPool.get(streamUrl);
+    const poolKey = instanceKey || streamUrl;
+    let cached = this.audioPool.get(poolKey);
     if (!cached) {
       this.trimAudioPool(MAX_STREAM_CACHE_ENTRIES - 1);
       // Keep active sounds even above the soft limit. Speculative preloads must wait.
@@ -452,23 +544,20 @@ export class AudioService {
       source.connect(gain);
       
       cached = { element, source, gain };
-      this.audioPool.set(streamUrl, cached);
+      this.audioPool.set(poolKey, cached);
     } else {
-      this.audioPool.delete(streamUrl);
-      this.audioPool.set(streamUrl, cached);
+      this.audioPool.delete(poolKey);
+      this.audioPool.set(poolKey, cached);
     }
     return cached;
   }
 
   public isPlaying(id: string): boolean {
-    const node = this.activeNodes.get(id);
-    if (!node) return false;
-    return !!(node.element && !node.element.paused) || !!node.bufferSource;
+    return [...this.activeNodes.values()].some(node => node.config.id === id && !node.paused && !node.stopping && (!!node.bufferSource || !!(node.element && !node.element.paused)));
   }
 
   public isPaused(id: string): boolean {
-    const node = this.activeNodes.get(id);
-    return !!node && !!(node.element && node.element.paused);
+    return [...this.activeNodes.values()].some(node => node.config.id === id && !node.stopping && (node.paused || !!(node.element && node.element.paused)));
   }
 
   playPreview(sound: SoundConfig, onEnded?: () => void): Promise<boolean> {
@@ -499,8 +588,10 @@ export class AudioService {
       } else if (existing && existing.element) {
         if (existing.element.paused) {
           await existing.element.play();
+          existing.paused = false;
         } else {
           existing.element.pause();
+          existing.paused = true;
         }
         if (cancelled()) {
           if (![...this.activeNodes.values()].some(node => node !== existing && node.element === existing.element)) existing.element.pause();
@@ -520,10 +611,15 @@ export class AudioService {
 
     const fadeIn = sound.fadeInEnabled ? (sound.fadeInDuration ?? 3.0) : 0;
     const targetVolume = sound.volume !== undefined ? sound.volume : 1.0;
-    const instanceKey = isSE ? `${sound.id}_se_${Date.now()}_${Math.random().toString(36).substring(2, 6)}` : sound.id;
+    const instanceKey = isSE ? `${sound.id}_se_${++this.effectCounter}` : sound.id;
 
     // SE optimization: AudioBuffer usage for parallel processing and low latency
+    let fallbackVolume = targetVolume;
     if (isSE) {
+       const token: { volume?: number } = {};
+       const pending = this.pendingEffects.get(sound.id) || new Set();
+       pending.add(token);
+       this.pendingEffects.set(sound.id, pending);
        try {
          const buffer = await this.fetchAndDecode(sound.url);
          if (cancelled()) return false;
@@ -531,48 +627,42 @@ export class AudioService {
            const source = this.ctx!.createBufferSource();
            source.buffer = buffer;
            const gain = this.ctx!.createGain();
+           const fadeGain = this.ctx!.createGain();
            source.connect(gain);
-           gain.connect(this.seGain!);
+           gain.connect(fadeGain);
+           fadeGain.connect(this.seGain!);
 
-           this.scheduleFadeIn(gain, targetVolume, fadeIn, sound.fadeInCurve);
+           const effectVolume = token.volume ?? targetVolume;
+           gain.gain.setValueAtTime(effectVolume, this.ctx!.currentTime);
 
            const offset = Math.min(Math.max(0, sound.startTime || 0), buffer.duration);
            const end = sound.endTime && sound.endTime > 0 ? Math.min(sound.endTime, buffer.duration) : buffer.duration;
            if (end <= offset) return false;
-           const playbackDuration = end - offset;
-           if (sound.fadeOutEnabled) {
-             const duration = Math.min(playbackDuration, Math.max(0, sound.fadeOutDuration ?? 3));
-             const fadeStart = this.ctx!.currentTime + playbackDuration - duration;
-             this.scheduleFadeIn(gain, targetVolume, Math.min(fadeIn, playbackDuration - duration), sound.fadeInCurve);
-             gain.gain.setValueAtTime(targetVolume, fadeStart);
-             if (duration > 0 && normalizeFadeCurve(sound.fadeOutCurve) !== 'linear') {
-               gain.gain.setValueCurveAtTime(createFadeCurve(sound.fadeOutCurve, targetVolume, 0), fadeStart, duration);
-             } else {
-               gain.gain.linearRampToValueAtTime(0, this.ctx!.currentTime + playbackDuration);
-             }
-           }
+           this.scheduleEffectEnvelope(fadeGain, sound, offset, end, offset);
            source.start(0, offset, end - offset);
            this.activeNodes.set(instanceKey, {
              bufferSource: source,
              gain,
              chokeGroup: sound.chokeGroup,
              isLoop: false,
-             config: sound
+             config: sound,
+             buffer, offset, end, startedAt: this.ctx!.currentTime, onEnded, volume: effectVolume, fadeGain, initialOffset: offset
            });
-           source.onended = () => {
-             this.activeNodes.delete(instanceKey);
-             if (onEnded) onEnded();
-           };
+           source.onended = () => this.finishEffect(instanceKey, source);
            return true;
          }
        } catch (err) {
          console.warn(`[AudioService] decodeAudioData failed for SE ${sound.id}, falling back to streaming:`, err);
+       } finally {
+         fallbackVolume = token.volume ?? targetVolume;
+         pending.delete(token);
+         if (pending.size === 0 && this.pendingEffects.get(sound.id) === pending) this.pendingEffects.delete(sound.id);
        }
     }
 
     // Default to streaming (BGM) or fallback
     if (cancelled()) return false;
-    const cached = this.getOrBufferSource(sound.url);
+    const cached = this.getOrBufferSource(sound.url, true, isSE ? instanceKey : undefined);
     if (!cached) return false;
     const { element, gain } = cached;
     if (!element.paused && !isSE) element.pause();
@@ -580,10 +670,15 @@ export class AudioService {
     element.loop = !!sound.loopEnabled && (!sound.loopEnd || sound.loopEnd === 0);
     
     gain.disconnect(); 
-    if (sound.type === SoundType.BGM) gain.connect(this.bgmGain!);
+    const fadeGain = isSE ? this.ctx!.createGain() : undefined;
+    if (fadeGain) { gain.connect(fadeGain); fadeGain.connect(this.seGain!); }
+    else if (sound.type === SoundType.BGM) gain.connect(this.bgmGain!);
     else gain.connect(this.seGain!);
 
-    this.scheduleFadeIn(gain, targetVolume, fadeIn, sound.fadeInCurve);
+    if (fadeGain) {
+      gain.gain.setValueAtTime(fallbackVolume, this.ctx!.currentTime);
+      this.scheduleFadeIn(fadeGain, 1, fadeIn, sound.fadeInCurve);
+    } else this.scheduleFadeIn(gain, targetVolume, fadeIn, sound.fadeInCurve);
 
     const playbackNode = {
       element,
@@ -591,11 +686,16 @@ export class AudioService {
       chokeGroup: sound.chokeGroup,
       isLoop: !!sound.loopEnabled,
       fadeOutDuration: sound.fadeOutDuration,
-      config: sound
+      config: sound,
+      onEnded: isSE ? onEnded : undefined,
+      volume: isSE ? fallbackVolume : targetVolume,
+      fadeGain,
+      streamPoolKey: isSE ? instanceKey : undefined
     };
     this.activeNodes.set(instanceKey, playbackNode);
 
     element.onended = () => {
+      if (isSE) { this.finishEffect(instanceKey); return; }
       if (!sound.loopEnabled && this.activeNodes.get(instanceKey) === playbackNode) {
         this.activeNodes.delete(instanceKey);
         this.trimAudioPool();
@@ -642,7 +742,12 @@ export class AudioService {
       const fadeOut = !immediate && config.fadeOutEnabled ? (config.fadeOutDuration ?? 3.0) : 0;
       
       try {
-        this.scheduleFadeOut(gain, fadeOut, config.fadeOutCurve);
+        if (node.fadeGain && this.ctx) {
+          const current = node.fadeGain.gain.value;
+          node.fadeGain.gain.cancelScheduledValues(0);
+          node.fadeGain.gain.setValueAtTime(current, this.ctx.currentTime);
+        }
+        this.scheduleFadeOut(node.fadeGain || gain, fadeOut, config.fadeOutCurve);
         
         const finish = () => {
           const currentNode = this.activeNodes.get(key);

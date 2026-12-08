@@ -6,6 +6,17 @@
 ---
 
 ## 1. アプリケーション概要 (Overview)
+v2は、公演で使う操作のシンプル化、読み込み／常駐処理の軽量化、既存データ・音声の堅牢化を軸に改善する。
+
+### 公演ワークスペースと音響コンソール（v2.0-dev.4）
+- SE操作の拡張はユーザーが明示承認。パッドは押すたびに新しい再生を作り、同一音源の重ね再生は音源単位で音量・ミュート・一時停止・明示再開・停止を操作できる。一時停止中に新規発音しても、残る停止中の音は再開ボタンで操作する。実行中／一時停止中の状態は端末内の一時状態で、シナリオや同期データには保存しない。
+- `useAudioController` は停止・一時停止・シナリオ切替時に非同期R2取得・再生要求を検証し、古い結果による復活を抑える。同一SEの並行要求は相互に打ち消さず、各インスタンスの終了時に残りの再生を確認する。読み込み中の音量変更は対象音源に反映し、他の音源のフェードを変更しない。
+- 自動レイアウトでは全画面幅で左にフェーズ一覧、右に台本／音響タブを配置する。従来の画面へ切り替える操作から既存のクラスタ・映像操作に到達できる。左はフェーズ名付き表示と番号のみ表示を切り替えられ、選択は閲覧対象 (`previewPhaseId`) のみを変える。進行対象 (`currentPhaseId`) は別に示し、進行中へ戻る操作と次へ進行する操作を用意する。
+- 幅639px以下の初期表示はフェーズ番号のみとする。手動で名前を表示すると幅を広げてフェーズ名を表示できる。
+- 音源の `scenarioId` と `phaseIds` が現在のシナリオ・閲覧フェーズの両方に一致すると音響一覧の先頭に並び、シナリオ名とフェーズ番号を表示する。追加・設定は既存音響エディタへ接続する。ミュート中は `muteRestoreVolume` に復帰音量を保持し、BGMの一時停止／再開と自然終了は既存 AudioService を通じて同期する。音響コンソールで明示停止したBGMは次の再生時に設定開始位置へ戻し、一時停止からの再開では再生位置を維持する。
+- 台本の明示ラベル「読み上げ」「GMメモ」を色分けし、進行チェックの日本語表示と可読性を改善する。ラベルのないブロックの意味は推測しない。
+- `TabletWorkspace` が閲覧／進行状態を表示し、`tabletPhaseNumbersOnly` と `tabletWorkspaceTab` は画面内のローカル状態として保持する。台本と音響のパネルはタブ切替時に保持し、台本内の状態や音声再生を切り替えによって消去しない。既存の台本編集、メディア、音響パネル、同期操作を維持する。マスター音量をヘッダーに常設する。
+
 ### 配備前E2E・エッジケース修正（v2.0-dev.3）
 - フェード停止中の同一音源への再生操作は新しい再生インスタンスとして扱う。古い停止処理・再生要求の遅延完了／失敗・終了通知は新しいインスタンスを停止／削除しない。
 - 台本ブロックの種別とラベル入力欄は狭い幅で折り返す。公演中の編集、即時確定と再読み込み、戻る／進む、メディア選択、音源同期・復元の検証記録は `reports/Release-E2E-2026-12-08.md` を参照。
@@ -22,7 +33,7 @@
 - 公演画面を維持したまま、編集を右側パネルで開く。幅1000px以下または縦向きでは下側、幅600px以下では本文領域全体へ配置し、「広げる」で本文領域全体を使用する。拡大中も公演状態・タイマー・推奨BGM・音響パネル・同期操作・マスター音量は上部から操作できる。
 - 台本の「本文を編集」「演出設定」「次の演出を編集」から対象フェーズを指定。編集対象の変更は進行中／閲覧中フェーズを変更しない。通常パネルは選択フェーズだけを表示し、拡大時はフェーズ追加・並べ替えを含む全体編集を行う。
 - `AppState.isEditorMode` は編集パネルの開閉を表す。公演側のレイアウト分岐・`ScriptViewer` は編集開閉で再マウントしない。`EditorPanel` は初回表示後の編集UIを保持し、カテゴリ・音源選択・入力状態を閉じた後も保持する。ヘッダーの再表示で作業を再開し、文脈別ボタンは指定箇所へ移動する。再読み込み後の編集位置復元は対象外。
-- 編集UI専用の `EditorTarget` は `scenarioId / phaseId / section (script|settings) / requestId` を持つ。`editorExpanded` は領域拡大、`navigationPhaseId` は一覧内の移動先。これらは公演同期データへ保存しない。
+- 編集UI専用の `EditorTarget` は `scenarioId / phaseId / section (script|settings|sounds) / soundId? / requestId` を持つ。`editorExpanded` は領域拡大、`navigationPhaseId` は一覧内の移動先。これらは公演同期データへ保存しない。
 - フェーズ名・本文・アウトラインは500msで更新し、フォーカスを外した時にも未反映入力を保存する。本文更新は最新のフェーズ／ブロックIDに適用し、同時に行った別ブロックの変更を戻さない。旧 `phase.script` は編集可能なMarkdownブロックとして表示し、本文編集時に `scriptBlocks` へ移す。
 - 旧タブが返す全シナリオからは変更された上位フィールドだけを適用する。同じIDの編集でUndo履歴を初期化しない。試聴中に公演音を開始する場合は試聴を先に終了し、公演音の再生・読み込み中は新たな試聴を無効化する。編集を閉じる際に止める音は試聴だけとし、`AudioService` 本体・タイマー算出・同期エンジンは変更しない。
 - パネル内のEscapeと「完了」で入力を確定して閉じ、元の操作へフォーカスを戻す。音響パネルは本体外へのポータル表示とし、拡大編集時も使用できる。UPDATE LOGと既存のSync Studio・メディア選択・資料配布機能を保持する。
@@ -215,7 +226,7 @@
    - Firestore クォータ・ネットワーク状態は通知とSystem Recoveryで案内する。常時表示される「同期がうまくいかないときは？」診断バーは設けない。
    - ヘッダーには正常時の同期ステータスを常駐表示しない。通信不安定・オフライン・クォータ超過時だけ、状態と復旧情報を表示する。
 6. **利用者向けUpdate Log (v0.98-dev)**:
-   - 表示用のリリース識別子は `src/config/version.ts` の `APP_VERSION` を正とし、ヘッダー、ヘルプ、初期ガイド、Update Logでコード識別子 `v2.0-dev.3` を表示する。配備先と公開タグは別途配備記録に残す。
+   - 表示用のリリース識別子は `src/config/version.ts` の `APP_VERSION` を正とし、ヘッダー、ヘルプ、初期ガイド、Update Logでコード識別子 `v2.0-dev.4` を表示する。配備先と公開タグは別途配備記録に残す。
    - 表示内容は利用者向けのシナリオ管理・ショートカット改善・細かなバグフィックスに限定し、v1.08 / v1.09 の技術履歴はアプリ内のUpdate Logに表示しない。
 7. **縦タブレット GM本文圧縮**:
    - 縦向きかつタブレットレイアウトの進行画面では、ヘッダーとフェーズ列を48pxへ圧縮し、表示中フェーズと推奨BGMを常駐させる。
@@ -304,7 +315,7 @@
 | `Character` | `src/types.ts` | キャラクター情報。`handoutShareId` に Handout 専用の独立した 256-bit capability を保持する。 |
 | `Phase` | `src/types.ts` | シナリオの各進行フェーズ。正規名 `name` と、旧データ読込用 optional `title` を持つ。 |
 | `ScriptBlock` | `src/types.ts` | 台本ブロック。`markdown`、`outline`、`pdf`、`image` を扱う。 |
-| `SoundConfig` | `src/types.ts` | 音響素材の設定データ（id, name, url, type: BGM/SE, volume, loop, triggerMode, storageProvider?, storageAssetId?, sizeBytes?） |
+| `SoundConfig` | `src/types.ts` | 音響素材の設定データ（id, name, url, type: BGM/SE, volume, loop, triggerMode, scenarioId?: string, phaseIds?: string[], muteRestoreVolume?: number, storageProvider?, storageAssetId?, sizeBytes?） |
 | `SoundCluster` | `src/types.ts` | 音響プリセット（id, name, phaseId?, soundIds[], volumes?, color?） |
 | `MediaResource` / `ImageResource` | `src/types.ts` | メディア素材（id, name, url, updatedAt, type: image/pdf/video） |
 | `SyncConfig` | `src/types.ts` | 同期ウィンドウ制御設定（timer/content 表示、配置、imageFit、画像ごとの文字色・overlay・overlayIntensity）。 |
@@ -327,6 +338,8 @@
 - `src/components/EditorView.tsx`: 編集対象フェーズ・カテゴリ・音源選択、変更フィールドの抽出、試聴の開始／終了。
 - `src/components/DeferredContent.tsx`: 初回使用までの読み込み延期と、使用後の子コンポーネント保持。
 - `src/hooks/useDebouncedTextChange.ts`: 本文・アウトライン入力の500ms集約とblur時の確定。
+- `src/components/TabletWorkspace.tsx`: 公演画面のフェーズ一覧、台本／音響タブ、ローカル表示状態。
+- `src/components/AudioConsole.tsx`: 音源操作と閲覧フェーズ・シナリオIDの明示的な一致による優先表示。
 - `src/components/SoundBoard.tsx`: BGM/SE/SoundCluster 一括操作ボード
 - `src/components/TimerTapControl.tsx`: 数字タップの2手操作と表示専用ローカル状態。startTime／secondsや同期データを変更しない。
 - `src/components/TimerWorkspace.tsx`: 表示中フェーズのタイマーと、別フェーズで稼働中のタイマーを集約する専用操作欄

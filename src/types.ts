@@ -36,6 +36,11 @@ export interface SoundConfig {
   fadeOutCurve?: FadeCurve;
   loopEnabled?: boolean;    
   description?: string;
+  /** Scenario and phase references retain their IDs when names or ordering change. */
+  scenarioId?: string;
+  phaseIds?: string[];
+  /** Previous fader value retained when muted. */
+  muteRestoreVolume?: number;
   volume?: number; 
   
   startTime?: number; 

@@ -44,6 +44,55 @@ run.onclick = async () => {
     check(await audioService.play(effect, () => { ended = true; }), 'SEをデコードして再生');
     await new Promise(resolve => setTimeout(resolve, 500));
     check(ended, 'SEの終了通知を維持');
+
+    const layered = {
+      ...sound('layered'), type: SoundType.SE, loopEnabled: false, volume: 0.8, endTime: 3,
+      fadeInEnabled: true, fadeInDuration: 0.6, fadeOutEnabled: true, fadeOutDuration: 0.6,
+    };
+    const other = { ...sound('other'), type: SoundType.SE, loopEnabled: false, volume: 0.7, endTime: 3.8 };
+    let endedCount = 0;
+    const onEnded = () => { endedCount += 1; };
+    check(await audioService.play(layered, onEnded), '重ねSEの一回目を開始');
+    check(await audioService.play(layered, onEnded), '重ねSEの二回目を開始');
+    check(await audioService.play(other), '別のSEを開始');
+    await new Promise(resolve => setTimeout(resolve, 100));
+    audioService.pause(layered.id);
+    check(audioService.isPaused(layered.id) && !audioService.isPlaying(layered.id), '重ねたSEをまとめて一時停止');
+    check(audioService.isPlaying(other.id), '別のSEは一時停止しない');
+    check(await audioService.play(layered, onEnded), '一時停止中のSEを新規発音');
+    check(audioService.isPlaying(layered.id) && audioService.isPaused(layered.id), '再生中と一時停止中のSEが共存');
+    audioService.updateVolume(layered.id, 0);
+    await new Promise(resolve => setTimeout(resolve, 250));
+    type Voice = { config: SoundConfig; gain: GainNode; fadeGain?: GainNode; paused?: boolean; stopping?: boolean };
+    const engine = audioService as unknown as { activeNodes: Map<string, Voice> };
+    const voices = (id: string) => [...engine.activeNodes.entries()].filter(([, node]) => node.config.id === id);
+    const report = (id: string) => {
+      const items = voices(id);
+      return `count=${items.length} ${items.map(([key, node]) => `${key}:${node.paused ? 'paused' : node.stopping ? 'stopping' : 'playing'} volume=${node.gain.gain.value.toFixed(4)} fade=${node.fadeGain?.gain.value.toFixed(4) ?? 'missing'}`).join(' ')}`;
+    };
+    const mutedVoices = voices(layered.id);
+    check(mutedVoices.length === 3 && mutedVoices.filter(([, node]) => !node.paused).length === 1 &&
+      mutedVoices.filter(([, node]) => !node.paused).every(([, node]) => node.gain.gain.value < 0.02),
+    `再生中のSEをミュート (${report(layered.id)})`);
+    check(voices(other.id).some(([, node]) => node.gain.gain.value > 0.6), `別音源の音量を保護 (${report(other.id)})`);
+    check(await audioService.resume(layered.id), '一時停止した重ねSEを明示再開');
+    await new Promise(resolve => setTimeout(resolve, 250));
+    const resumedVoices = voices(layered.id);
+    check(resumedVoices.length === 3 && resumedVoices.every(([, node]) => !node.paused && node.gain.gain.value < 0.02),
+      `再開後も3個体がミュート (${report(layered.id)})`);
+    check(resumedVoices.every(([, node]) => node.fadeGain && node.fadeGain !== node.gain && node.fadeGain.gain.value > 0),
+      `再開後も独立したフェードインが進行 (${report(layered.id)})`);
+    audioService.updateVolume(layered.id, 0.4);
+    await new Promise(resolve => setTimeout(resolve, 250));
+    const restoredVoices = voices(layered.id);
+    check(restoredVoices.length === 3 && restoredVoices.every(([, node]) => Math.abs(node.gain.gain.value - 0.4) < 0.02),
+      `重ねSEすべての音量を変更 (${report(layered.id)})`);
+    await new Promise(resolve => setTimeout(resolve, 1800));
+    check(voices(layered.id).some(([, node]) => node.fadeGain && node.fadeGain.gain.value < 0.98 && node.gain.gain.value > 0.38),
+      `音量を維持したままフェードアウト (${report(layered.id)})`);
+    await new Promise(resolve => setTimeout(resolve, 1500));
+    check(endedCount === 3 && !audioService.isPlaying(layered.id) && !audioService.isPaused(layered.id),
+      `3個体それぞれの自然終了通知 (ended=${endedCount}, ${report(layered.id)})`);
     result.textContent += '完了: すべて成功\n';
   } catch (error) {
     result.textContent += `FAIL: ${error instanceof Error ? error.message : error}\n`;

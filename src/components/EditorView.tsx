@@ -26,7 +26,8 @@ const SnapshotsTab = React.lazy(() => import('./editor/SnapshotsTab').then(modul
 export interface EditorTarget {
   scenarioId: string;
   phaseId: string;
-  section: 'script' | 'settings';
+  section: 'script' | 'settings' | 'sounds';
+  soundId?: string;
   requestId: number;
 }
 
@@ -62,7 +63,7 @@ const EditorView: React.FC<EditorViewProps> = React.memo(({
   const [settingsPhaseId, setSettingsPhaseId] = useState<string | undefined>(target?.section === 'settings' ? target.phaseId : undefined);
   const [settingsRequest, setSettingsRequest] = useState(target?.requestId || 0);
   const [selectedSoundId, setSelectedSoundId] = useState<string | null>(null);
-  const [handledTarget, setHandledTarget] = useState(target);
+  const [handledTarget, setHandledTarget] = useState<EditorTarget | undefined>(undefined);
   const [wasOpen, setWasOpen] = useState(isOpen);
 
   const phases = useMemo(() => scenario.phases || [], [scenario.phases]);
@@ -70,7 +71,8 @@ const EditorView: React.FC<EditorViewProps> = React.memo(({
   if (target !== handledTarget && target?.scenarioId === scenario.id) {
     setHandledTarget(target);
     setEditingPhaseId(target.phaseId);
-    setActiveTab('phases');
+    setActiveTab(target.section === 'sounds' ? 'sounds' : 'phases');
+    if (target.section === 'sounds') setSelectedSoundId(target.soundId || null);
     setCollapsedPhases(previous => {
       const next = new Set(previous);
       next.delete(target.phaseId);
@@ -269,6 +271,7 @@ const EditorView: React.FC<EditorViewProps> = React.memo(({
             <div hidden={activeTab !== 'sounds'}>
             {previewError && <p role="alert" className="mb-3 rounded-lg border border-red-400/20 bg-red-500/10 p-3 text-sm text-red-200">{previewError}</p>}
             <SoundTab
+              addRequest={target?.section === 'sounds' && !target.soundId && target.scenarioId === scenario.id ? target.requestId : undefined}
               selectionId={selectedSoundId}
               onSelectionChange={setSelectedSoundId}
               syncStatus={audioLibraryStatus}

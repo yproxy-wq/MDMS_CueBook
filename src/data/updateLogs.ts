@@ -3,6 +3,9 @@ import { APP_VERSION } from '../config/version';
 
 export const UPDATE_LOGS = [
   { date: '2026.12.08', version: APP_VERSION, notes: [
+    '公演ワークスペースにフェーズ一覧と台本・音響タブを追加し、音源の関連付けと操作を行えます。'
+  ]},
+  { date: '2026.12.08', version: 'v2.0-dev.3', notes: [
     'フェード停止中の再生し直しや、古い再生要求の完了・失敗が新しい再生を止める競合を修正しました。',
     'スマートフォン幅で台本ブロックのラベル入力欄が切れないよう、操作列を折り返します。'
   ]},

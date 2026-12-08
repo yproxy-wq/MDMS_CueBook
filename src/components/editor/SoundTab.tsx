@@ -1,7 +1,7 @@
 import type { User } from 'firebase/auth';
 import { isR2AssetUrl } from '../../services/R2AssetService';
 
-import React, { useState, useMemo, useCallback, useEffect } from 'react';
+import React, { useState, useMemo, useCallback, useEffect, useRef } from 'react';
 import { Scenario, SoundConfig, SoundType } from '../../types';
 import { Music, Plus, Search } from 'lucide-react';
 import { SoundListItem } from './SoundListItem';
@@ -11,6 +11,7 @@ import { AudioLibraryStatus } from './AudioLibraryStatus';
 import type { AudioLibrarySyncStatus } from '../../services/AudioLibrarySession';
 
 interface SoundTabProps {
+  addRequest?: number;
   scenario: Scenario;
   syncStatus?: AudioLibrarySyncStatus;
   selectionId?: string | null;
@@ -24,7 +25,7 @@ interface SoundTabProps {
 }
 
 export const SoundTab: React.FC<SoundTabProps> = React.memo(({
-  scenario, user = null, onUpdate, previewingSoundId, previewDisabled, onTogglePreview, onStopPreview, syncStatus, selectionId, onSelectionChange
+  scenario, user = null, onUpdate, previewingSoundId, previewDisabled, onTogglePreview, onStopPreview, syncStatus, selectionId, onSelectionChange, addRequest
 }) => {
   const [localSelectionId, setLocalSelectionId] = useState<string | null>(null);
   const selectedSoundId = selectionId === undefined ? localSelectionId : selectionId;
@@ -92,6 +93,13 @@ export const SoundTab: React.FC<SoundTabProps> = React.memo(({
     });
     setSelectedSoundId(newSound.id);
   };
+
+  const handledAddRequest = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    if (addRequest === undefined || handledAddRequest.current === addRequest) return;
+    const timer = window.setTimeout(() => { handledAddRequest.current = addRequest; addSound(); }, 0);
+    return () => window.clearTimeout(timer);
+  });
 
   const removeSound = (id: string) => {
     const index = sounds.findIndex(sound => sound.id === id);
@@ -188,6 +196,8 @@ export const SoundTab: React.FC<SoundTabProps> = React.memo(({
             key={`${scenario.id}:${selectedSound.id}`}
             sound={selectedSound}
             scenarioId={scenario.id}
+            scenarioTitle={scenario.title}
+            phases={scenario.phases}
             user={user}
             onSourceChange={() => onStopPreview?.(selectedSound.id)}
             onUpdate={(updates) => updateSound(selectedSound.id, updates)}

@@ -38,6 +38,32 @@ async function show(phase: Phase, activeImageId?: string) {
 }
 
 describe('ScriptViewer tablet regressions', () => {
+  it('distinguishes only explicitly labelled read-aloud and GM notes', async () => {
+    await show(makePhase([
+      { id: 'read', type: 'markdown', label: '読み上げ', content: '本文 A' },
+      { id: 'note', type: 'markdown', label: 'GMメモ', content: '本文 B' },
+      { id: 'plain', type: 'markdown', content: 'GMメモという語を含む通常本文' },
+    ]));
+    const blocks = container.querySelectorAll('.markdown-content');
+    expect(blocks[0].className).toContain('border-sky-400/40');
+    expect(blocks[1].className).toContain('border-amber-400/40');
+    expect(blocks[2].className).toContain('border-white/5');
+  });
+
+  it('shows readable Japanese checklist controls and keeps checklist actions working', async () => {
+    const phase = { ...makePhase([]), checklists: ['準備を確認'], checklistResults: [false] };
+    const toggle = vi.fn();
+    await act(() => root.render(
+      <ScriptViewer phase={phase} scenario={INITIAL_SCENARIO} onToggleChecklist={toggle} />,
+    ));
+    expect(container.textContent).toContain('進行チェック');
+    const checkbox = container.querySelector('input[type="checkbox"]') as HTMLInputElement;
+    await act(() => checkbox.click());
+    expect(toggle).toHaveBeenCalledWith(phase.id, 0);
+    const fold = container.querySelector('[aria-label="進行チェックを閉じる"]') as HTMLButtonElement;
+    await act(() => fold.click());
+    expect(container.querySelector('[aria-label="進行チェックを開く"]')).not.toBeNull();
+  });
   it('folds only one outline branch and block', async () => {
     await show(makePhase([
       { id: 'one', type: 'outline', content: '# A\n## A child\n# B\n## B child' },
