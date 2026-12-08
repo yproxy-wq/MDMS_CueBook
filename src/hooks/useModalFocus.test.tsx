@@ -33,3 +33,26 @@ it('confines Tab and Shift+Tab, closes on Escape and restores the initiating but
   await act(() => root.render(<Harness open={false} close={close} />));
   expect(document.activeElement).toBe(trigger);
 });
+
+
+it('lets a nested dialog own focus and Escape, then restores the underlying trigger', async () => {
+  const outerClose = vi.fn(); const innerClose = vi.fn();
+  function Nested({ inner }: { inner: boolean }) {
+    const outerRef = useModalFocus(true, outerClose);
+    const innerRef = useModalFocus(inner, innerClose);
+    return <><div ref={outerRef} role="dialog" tabIndex={-1}><button>ログインする</button></div>
+      {inner && <div ref={innerRef} role="dialog" tabIndex={-1}><button>AGREE &amp; SIGN IN</button><button>CANCEL</button></div>}</>;
+  }
+  await act(() => root.render(<Nested inner={false} />));
+  const login = host.querySelector('button')!;
+  login.focus();
+  await act(() => root.render(<Nested inner />));
+  const dialogs = host.querySelectorAll<HTMLElement>('[role="dialog"]');
+  expect(document.activeElement).toBe(dialogs[1]);
+  const agree = dialogs[1].querySelector('button')!;
+  agree.focus(); expect(document.activeElement).toBe(agree);
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  expect(innerClose).toHaveBeenCalledOnce(); expect(outerClose).not.toHaveBeenCalled();
+  await act(() => root.render(<Nested inner={false} />));
+  expect(document.activeElement).toBe(login);
+});

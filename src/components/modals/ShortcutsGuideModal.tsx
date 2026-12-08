@@ -119,14 +119,14 @@ export const ShortcutsGuideModal: React.FC<ShortcutsGuideModalProps> = ({
       bgColor: 'bg-purple-500/10 border-purple-500/20',
       items: [
         {
-          label: '次のフェーズへ進行',
+          label: '次のフェーズを表示',
           key: formatKey(customShortcuts?.nextPhase) || 'Ctrl + Alt + N',
-          description: 'シナリオの進行状態を次のフェーズへ移行します'
+          description: '閲覧するフェーズを次に移動します。進行中のフェーズは変わりません'
         },
         {
-          label: '前のフェーズへ戻る',
+          label: '前のフェーズを表示',
           key: formatKey(customShortcuts?.prevPhase) || 'Ctrl + Alt + P',
-          description: 'シナリオの進行状態を前のフェーズへ戻します'
+          description: '閲覧するフェーズを前に移動します。進行中のフェーズは変わりません'
         },
         {
           label: 'フェーズ検索コマンドパレット',

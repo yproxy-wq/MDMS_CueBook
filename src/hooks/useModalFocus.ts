@@ -1,5 +1,7 @@
 import { useEffect, useRef } from 'react';
 
+const focusStack: HTMLElement[] = [];
+
 /** Keyboard behavior only; the modal's content and control handlers stay intact. */
 export function useModalFocus(isOpen: boolean, onClose: () => void, fallbackFocusSelector?: string) {
   const ref = useRef<HTMLDivElement>(null);
@@ -11,8 +13,11 @@ export function useModalFocus(isOpen: boolean, onClose: () => void, fallbackFocu
     const panel = ref.current;
     if (!panel) return;
     const focusable = () => Array.from(panel.querySelectorAll<HTMLElement>('button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex="0"]')).filter(el => !el.closest('[hidden]') && el.getClientRects().length > 0);
+    focusStack.push(panel);
     panel.focus();
+    const isTop = () => focusStack[focusStack.length - 1] === panel;
     const handleKey = (event: KeyboardEvent) => {
+      if (!isTop()) return;
       if (event.key === 'Escape') {
         event.preventDefault(); event.stopPropagation(); close.current();
       } else if (event.key === 'Tab') {
@@ -24,13 +29,17 @@ export function useModalFocus(isOpen: boolean, onClose: () => void, fallbackFocu
       }
     };
     const keepFocus = (event: FocusEvent) => {
-      if (event.target instanceof Node && !panel.contains(event.target)) panel.focus();
+      if (isTop() && event.target instanceof Node && !panel.contains(event.target)) panel.focus();
     };
     document.addEventListener('keydown', handleKey, true);
     document.addEventListener('focusin', keepFocus);
     return () => {
       document.removeEventListener('keydown', handleKey, true);
       document.removeEventListener('focusin', keepFocus);
+      const index = focusStack.lastIndexOf(panel);
+      const wasTop = isTop();
+      if (index >= 0) focusStack.splice(index, 1);
+      if (!wasTop) return;
       if (previous?.isConnected) previous.focus();
       else if (fallbackFocusSelector) document.querySelector<HTMLElement>(fallbackFocusSelector)?.focus();
     };

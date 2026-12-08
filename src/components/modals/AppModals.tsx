@@ -2,6 +2,7 @@ import React from 'react';
 import { createPortal } from 'react-dom';
 import { LogIn, AlertTriangle, MessageSquare } from 'lucide-react';
 import { DeferredContent } from '../DeferredContent';
+import { useModalFocus } from '../../hooks/useModalFocus';
 import { Scenario, Performance, Character, AppState, ImageResource, TimerConfig } from '../../types';
 import { User } from 'firebase/auth';
 
@@ -130,6 +131,7 @@ export const AppModals: React.FC<AppModalsProps> = React.memo(({
   onSetPdfPage,
   onAddPdfAsset,
 }) => {
+  const loginDialogRef = useModalFocus(showLoginConfirmation, () => setShowLoginConfirmation(false));
   return (
     <>
       {showPreferences && (
@@ -205,13 +207,13 @@ export const AppModals: React.FC<AppModalsProps> = React.memo(({
       )}
 
       {showLoginConfirmation && createPortal(
-        <div className="fixed inset-0 z-[1000] flex items-center justify-center bg-black/80 backdrop-blur-md p-4 animate-in fade-in duration-300">
-          <div className="bg-[#121212] border border-white/10 rounded-2xl w-full max-w-sm shadow-2xl p-8 flex flex-col items-center text-center gap-6" id="login-dialog">
+        <div className="fixed inset-0 z-[100001] flex items-center justify-center bg-black/80 backdrop-blur-md p-4 animate-in fade-in duration-300">
+          <div ref={loginDialogRef} role="dialog" aria-modal="true" aria-labelledby="login-dialog-title" tabIndex={-1} className="bg-[#121212] border border-white/10 rounded-2xl w-full max-w-sm shadow-2xl p-8 flex flex-col items-center text-center gap-6" id="login-dialog">
             <div className="w-16 h-16 rounded-full bg-sky-500/10 flex items-center justify-center text-sky-500">
               <LogIn size={32} />
             </div>
             <div className="space-y-4">
-              <h3 className="text-xl font-cinzel font-bold text-white tracking-widest uppercase">SIGN IN WITH GOOGLE</h3>
+              <h3 id="login-dialog-title" className="text-xl font-cinzel font-bold text-white tracking-widest uppercase">SIGN IN WITH GOOGLE</h3>
               <p className="text-[11px] text-white/60 leading-relaxed font-sans text-left bg-white/5 p-4 rounded-lg border border-white/5">
                 Googleアカウントを使用してログインすると、<b>公演記録の保存</b>、<b>タイマーのリアルタイム同期(Sync)</b>、および<b>PLへの個別メッセージ送信</b>機能が使用可能になります。<br /><br />
                 ログインに際し、CueBook開発者はあなたの表示名(本名やハンドルネーム)や、保存された公演記録などを取得することはなく、それらを確認することもできないことをお約束します。
